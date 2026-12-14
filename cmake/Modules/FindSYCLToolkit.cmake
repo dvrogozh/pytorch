@@ -4,6 +4,12 @@
 # SYCL_LIBRARY_DIR         : The path to the SYCL library.
 # SYCL_LIBRARY             : SYCL library fullname.
 # SYCL_COMPILER_VERSION    : SYCL compiler version.
+# SYCL_COMPILER            : SYCL compiler.
+#
+# With the SYCL language enabled, the SYCL toolchain is the one of
+# CMAKE_SYCL_COMPILER, identified by CMAKE_SYCL_COMPILER_ID. Otherwise (e.g. in
+# projects using libtorch) it is selected with XPU_SYCL_COMPILER (icx or
+# dpclang).
 
 include(FindPackageHandleStandardArgs)
 
@@ -47,8 +53,26 @@ function(map_dpclang_version_to_icx major minor patch out_version_number)
   set(${out_version_number} "${VERSION_NUMBER_MATCH}" PARENT_SCOPE)
 endfunction()
 
-if("${XPU_SYCL_COMPILER}" MATCHES "dpclang")
-  find_program(SYCL_COMPILER dpclang++)
+if(CMAKE_SYCL_COMPILER_ID STREQUAL "DPClang")
+  set(_sycl_toolchain "dpclang")
+  set(SYCL_COMPILER "${CMAKE_SYCL_COMPILER}")
+elseif(CMAKE_SYCL_COMPILER_ID STREQUAL "IntelLLVM")
+  set(_sycl_toolchain "icx")
+  set(SYCL_COMPILER "${CMAKE_SYCL_COMPILER}")
+elseif(CMAKE_SYCL_COMPILER_ID)
+  set(SYCL_FOUND False)
+  set(SYCL_REASON_FAILURE
+    "Unsupported SYCL compiler ${CMAKE_SYCL_COMPILER} (${CMAKE_SYCL_COMPILER_ID})!")
+  set(SYCL_NOT_FOUND_MESSAGE "${SYCL_REASON_FAILURE}")
+  return()
+else()
+  set(_sycl_toolchain "${XPU_SYCL_COMPILER}")
+endif()
+
+if("${_sycl_toolchain}" MATCHES "dpclang")
+  if(NOT CMAKE_SYCL_COMPILER_ID)
+    find_program(SYCL_COMPILER dpclang++)
+  endif()
   if(SYCL_COMPILER)
     parse_dpclang_version(
       SYCL_COMPILER_VERSION_MAJOR
@@ -79,9 +103,13 @@ if("${XPU_SYCL_COMPILER}" MATCHES "dpclang")
       endforeach()
     endif()
   endif()
-elseif("${XPU_SYCL_COMPILER}" MATCHES "icx")
+elseif("${_sycl_toolchain}" MATCHES "icx")
   set(SYCL_ROOT "")
-  if(DEFINED ENV{SYCL_ROOT})
+  if(CMAKE_SYCL_COMPILER_ID)
+    # <oneAPI root>/bin/<compiler>
+    get_filename_component(SYCL_ROOT "${SYCL_COMPILER}" DIRECTORY)
+    get_filename_component(SYCL_ROOT "${SYCL_ROOT}" DIRECTORY)
+  elseif(DEFINED ENV{SYCL_ROOT})
     set(SYCL_ROOT $ENV{SYCL_ROOT})
   elseif(DEFINED ENV{CMPLR_ROOT})
     set(SYCL_ROOT $ENV{CMPLR_ROOT})
@@ -106,13 +134,15 @@ elseif("${XPU_SYCL_COMPILER}" MATCHES "icx")
   endif()
 
   # Find SYCL compiler executable.
-  find_program(
-    SYCL_COMPILER
-    NAMES icx
-    PATHS "${SYCL_ROOT}"
-    PATH_SUFFIXES bin bin64
-    NO_DEFAULT_PATH
-    )
+  if(NOT CMAKE_SYCL_COMPILER_ID)
+    find_program(
+      SYCL_COMPILER
+      NAMES icx
+      PATHS "${SYCL_ROOT}"
+      PATH_SUFFIXES bin bin64
+      NO_DEFAULT_PATH
+      )
+  endif()
 
   if(SYCL_COMPILER)
     parse_icx_compiler_version(SYCL_COMPILER_VERSION)

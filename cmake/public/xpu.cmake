@@ -8,17 +8,21 @@ endif()
 # "icx" is a closed source DPC++ compiler shipped with oneAPI Toolkits
 # "dpclang" is an open source DPC++ compiler shipped with Linux distros
 
-# Check if the XPU_SYCL_COMPILER is NOT already set (e.g. from -D command line)
-if(NOT DEFINED XPU_SYCL_COMPILER)
-    if(DEFINED ENV{XPU_SYCL_COMPILER})
-        set(XPU_SYCL_COMPILER "$ENV{XPU_SYCL_COMPILER}")
-    else()
-        set(XPU_SYCL_COMPILER "icx")
-    endif()
-endif()
+# XPU_SYCL_COMPILER selects the SYCL toolchain if the SYCL language is not
+# enabled. Otherwise FindSYCLToolkit uses CMAKE_SYCL_COMPILER_ID.
+if(NOT CMAKE_SYCL_COMPILER_ID)
+  # Check if the XPU_SYCL_COMPILER is NOT already set (e.g. from -D command line)
+  if(NOT DEFINED XPU_SYCL_COMPILER)
+      if(DEFINED ENV{XPU_SYCL_COMPILER})
+          set(XPU_SYCL_COMPILER "$ENV{XPU_SYCL_COMPILER}")
+      else()
+          set(XPU_SYCL_COMPILER "icx")
+      endif()
+  endif()
 
-# Finalize the setting as a CACHE variable so it appears in cache files
-set(XPU_SYCL_COMPILER "${XPU_SYCL_COMPILER}" CACHE STRING "SYCL compiler to use")
+  # Finalize the setting as a CACHE variable so it appears in cache files
+  set(XPU_SYCL_COMPILER "${XPU_SYCL_COMPILER}" CACHE STRING "SYCL compiler to use")
+endif()
 
 set(XPU_HOST_CXX_DEFINITIONS)
 
@@ -54,11 +58,6 @@ set_property(
 torch_xpu_get_arch_list(XPU_ARCH_FLAGS)
 # propagate to torch-xpu-ops
 set(TORCH_XPU_ARCH_LIST ${XPU_ARCH_FLAGS})
-
-# Ensure SYCL device code compiles with C++20 (matching CMAKE_CXX_STANDARD).
-# SYCL_FLAGS flows into SYCL_COMPILE_FLAGS in torch-xpu-ops' BuildFlags.cmake
-# and is passed directly to icpx on the device compilation command line.
-list(APPEND SYCL_FLAGS -std=c++20)
 
 # Ensure USE_XPU is enabled.
 list(APPEND XPU_HOST_CXX_DEFINITIONS "USE_XPU")

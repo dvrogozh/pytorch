@@ -1283,14 +1283,18 @@ if(USE_XPU)
       target_compile_definitions(torch_xpu PUBLIC USE_C10D_XCCL)
     endif()
     target_link_libraries(torch_xpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,torch_xpu_ops>)
-    # torch_xpu_ops carries its linked SYCL device code, so link torch_xpu with
-    # the host C++ linker. Otherwise CMake selects the SYCL linker because
-    # torch_xpu_ops compiles SYCL sources, and the SYCL driver would link the
-    # device code once more.
+    # CMake workaround: torch_xpu_ops carries its linked SYCL device code
+    # (SYCL_RESOLVE_DEVICE_SYMBOLS), so torch_xpu must be linked by the host C++
+    # linker. CMake still selects the SYCL driver, because the SYCL linker
+    # preference propagates from static libraries, and the driver would link the
+    # device code once more. Reported in
+    # https://gitlab.kitware.com/cmake/cmake/-/work_items/28156#note_1889919.
+    # Remove once CMake links C++ consumers of such archives with the host linker.
     set_target_properties(torch_xpu PROPERTIES LINKER_LANGUAGE CXX)
-    # Linking SYCL code with the C++ linker makes CMake add the SYCL compiler
-    # implicit libraries (libsvml, libimf, libirc, ...), which torch_xpu does
-    # not need; they would become new runtime dependencies. The SYCL runtime
+    # A C++ link of SYCL code gets the SYCL compiler implicit libraries (libsvml,
+    # libimf, libirc, ...), as usual for mixed-language links. torch_xpu does not
+    # need them (torch-xpu-ops compiles with -no-intel-lib=libirc), and with
+    # --no-as-needed they would become runtime dependencies. The SYCL runtime
     # library is linked explicitly through torch_xpu_ops. Note: the variable is
     # read at generate time, so it applies to all targets of this directory.
     set(CMAKE_SYCL_IMPLICIT_LINK_LIBRARIES "")

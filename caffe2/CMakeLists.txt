@@ -1282,6 +1282,12 @@ if(USE_XPU)
     if(USE_C10D_XCCL)
       target_compile_definitions(torch_xpu PUBLIC USE_C10D_XCCL)
     endif()
+    # Whole-archive keeps the operator registrations (static initializers) and
+    # the linked SYCL device code, an archive member that no host object
+    # references. The latter is the DPC++ bug
+    # https://github.com/intel/llvm/issues/23194, fixed for the new offload
+    # model; the fix for the old model, which CMake uses, is pending in
+    # https://github.com/intel/llvm/pull/24051.
     target_link_libraries(torch_xpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,torch_xpu_ops>)
     # CMake workaround: torch_xpu_ops carries its linked SYCL device code
     # (SYCL_RESOLVE_DEVICE_SYMBOLS), so torch_xpu must be linked by the host C++

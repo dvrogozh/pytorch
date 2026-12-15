@@ -1190,7 +1190,7 @@ if(USE_XPU)
 
   # ATen XPU implementation
   set(TORCH_XPU_OPS_DIR ${TORCH_ROOT}/third_party/torch-xpu-ops)
-  set(TORCH_XPU_OPS_REPO_URL https://github.com/intel/torch-xpu-ops.git)
+  set(TORCH_XPU_OPS_REPO_URL https://github.com/dvrogozh/torch-xpu-ops.git)
   file(READ "${TORCH_ROOT}/third_party/xpu.txt" TORCH_XPU_OPS_REF)
   string(STRIP "${TORCH_XPU_OPS_REF}" TORCH_XPU_OPS_REF)
   string(LENGTH "${TORCH_XPU_OPS_REF}" _ref_length)
@@ -1264,14 +1264,12 @@ if(USE_XPU)
   endif()
   # Some Python-derived include paths (for example NumPy/site-packages entries)
   # can still arrive through transitive include sets and vary per CPython ABI.
-  # Strip them so FindSYCL custom-command scripts stay stable across iterations.
+  # Strip them so SYCL compile commands stay stable across iterations.
   list(FILTER TORCH_XPU_OPS_INCLUDE_DIRS EXCLUDE REGEX "(^|/)site-packages(/|$)")
   list(FILTER TORCH_XPU_OPS_INCLUDE_DIRS EXCLUDE REGEX "(^|/)python[0-9.]+(/|$)")
   # Pass the target as a dependency so that ATen headers generation
-  # could be followed by torch-xpu-ops build.
-  # 1. Sources in torch-xpu-ops depend on generated ATen headers.
-  # 2. Using add_custom_command in torch-xpu-ops to define sycl device sources
-  #    compilation. add_custom_command requires an explicit dependency.
+  # could be followed by torch-xpu-ops build: sources in torch-xpu-ops depend
+  # on generated ATen headers.
   list(APPEND ${Caffe2_XPU_INCLUDE} ${TORCH_XPU_OPS_DIR}/src/ATen/)
   set(TORCH_XPU_OPS_PYTORCH_DEPS ATEN_CPU_FILES_GEN_TARGET)
 
@@ -1284,7 +1282,28 @@ if(USE_XPU)
     if(USE_C10D_XCCL)
       target_compile_definitions(torch_xpu PUBLIC USE_C10D_XCCL)
     endif()
+    # Whole-archive keeps the operator registrations (static initializers) and
+    # the linked SYCL device code, an archive member that no host object
+    # references. The latter is the DPC++ bug
+    # https://github.com/intel/llvm/issues/23194, fixed for the new offload
+    # model; the fix for the old model, which CMake uses, is pending in
+    # https://github.com/intel/llvm/pull/24051.
     target_link_libraries(torch_xpu PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,torch_xpu_ops>)
+    # CMake workaround: torch_xpu_ops carries its linked SYCL device code
+    # (SYCL_RESOLVE_DEVICE_SYMBOLS), so torch_xpu must be linked by the host C++
+    # linker. CMake still selects the SYCL driver, because the SYCL linker
+    # preference propagates from static libraries, and the driver would link the
+    # device code once more. Reported in
+    # https://gitlab.kitware.com/cmake/cmake/-/work_items/28156#note_1889919.
+    # Remove once CMake links C++ consumers of such archives with the host linker.
+    set_target_properties(torch_xpu PROPERTIES LINKER_LANGUAGE CXX)
+    # A C++ link of SYCL code gets the SYCL compiler implicit libraries (libsvml,
+    # libimf, libirc, ...), as usual for mixed-language links. torch_xpu does not
+    # need them (torch-xpu-ops compiles with -no-intel-lib=libirc), and with
+    # --no-as-needed they would become runtime dependencies. The SYCL runtime
+    # library is linked explicitly through torch_xpu_ops. Note: the variable is
+    # read at generate time, so it applies to all targets of this directory.
+    set(CMAKE_SYCL_IMPLICIT_LINK_LIBRARIES "")
 
     # Set cached ${ATen_XPU_INCLUDE_DIRS} to torch
     include_directories(SYSTEM ${ATen_XPU_INCLUDE_DIRS})

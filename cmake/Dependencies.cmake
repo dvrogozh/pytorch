@@ -80,7 +80,68 @@ if(USE_CUDA)
 endif()
 
 # ---[ XPU
+if(USE_XPU AND CMAKE_VERSION VERSION_LESS 4.5)
+  # torch-xpu-ops compiles SYCL kernels with the native CMake SYCL language.
+  if(_USE_XPU_EXPLICITLY_SET)
+    message(FATAL_ERROR
+      "PyTorch: XPU was explicitly requested (USE_XPU=1) but requires "
+      "CMake >= 4.5 for SYCL language support, found ${CMAKE_VERSION}.")
+  endif()
+  message(WARNING "Not compiling with XPU. XPU requires CMake >= 4.5 for "
+    "SYCL language support, found ${CMAKE_VERSION}. "
+    "Suppress this warning with -DUSE_XPU=OFF.")
+  caffe2_update_option(USE_XPU OFF)
+endif()
 if(USE_XPU)
+  # The SYCL compiler is selected with CMAKE_SYCL_COMPILER or the SYCLCXX
+  # environment variable. XPU_SYCL_COMPILER=dpclang (-D or environment) is
+  # kept for backward compatibility as an alias for
+  # CMAKE_SYCL_COMPILER=dpclang++. The default is the oneAPI DPC++ compiler.
+  if(NOT CMAKE_SYCL_COMPILER AND "$ENV{SYCLCXX}" STREQUAL "")
+    if(NOT DEFINED XPU_SYCL_COMPILER AND DEFINED ENV{XPU_SYCL_COMPILER})
+      set(XPU_SYCL_COMPILER "$ENV{XPU_SYCL_COMPILER}")
+    endif()
+    if("${XPU_SYCL_COMPILER}" MATCHES "dpclang")
+      set(CMAKE_SYCL_COMPILER dpclang++ CACHE FILEPATH "SYCL compiler")
+    else()
+      if(WIN32)
+        set(_sycl_compiler_name icx)
+      else()
+        set(_sycl_compiler_name icpx)
+      endif()
+      find_program(CMAKE_SYCL_COMPILER
+        NAMES ${_sycl_compiler_name}
+        HINTS ENV SYCL_ROOT ENV CMPLR_ROOT
+        PATHS "/opt/intel/oneapi/compiler/latest"
+              "C:/Program Files (x86)/Intel/oneAPI/compiler/latest"
+        PATH_SUFFIXES bin bin64
+        DOC "SYCL compiler")
+      unset(_sycl_compiler_name)
+    endif()
+  endif()
+  if(CMAKE_SYCL_COMPILER OR NOT "$ENV{SYCLCXX}" STREQUAL "")
+    # Enable the SYCL language from the top-level directory, so that targets
+    # linking SYCL code from torch-xpu-ops (e.g. torch_xpu) see the SYCL
+    # toolchain, and before public/xpu.cmake, which identifies the SYCL
+    # toolchain by CMAKE_SYCL_COMPILER_ID. SYCL support is experimental in
+    # CMake 4.5 and gated by CMAKE_EXPERIMENTAL_SYCL, the UUID is specific to
+    # the CMake version.
+    set(CMAKE_EXPERIMENTAL_SYCL "c0d1fb10-2ece-420e-9d29-7d7f2b300f25")
+    # enable_language() leaves CMAKE_BASE_NAME set to the name of the SYCL
+    # compiler (icpx or dpclang++). Restore it: dependencies (e.g. oneDNN) use
+    # it to identify the C++ compiler.
+    set(_cmake_base_name "${CMAKE_BASE_NAME}")
+    enable_language(SYCL)
+    set(CMAKE_BASE_NAME "${_cmake_base_name}")
+    unset(_cmake_base_name)
+    if("X${CMAKE_SYCL_CXX_STANDARD}" STREQUAL "X")
+      set(CMAKE_SYCL_CXX_STANDARD ${CMAKE_CXX_STANDARD})
+    endif()
+    set(CMAKE_SYCL_CXX_STANDARD_REQUIRED ON)
+    # C++ language extensions (-std=gnu++20 vs -std=c++20), unrelated to SYCL
+    # extensions such as sycl_ext_oneapi_complex.
+    set(CMAKE_SYCL_EXTENSIONS OFF)
+  endif()
   include(${CMAKE_CURRENT_LIST_DIR}/public/xpu.cmake)
   if(NOT PYTORCH_FOUND_XPU)
     message(WARNING "Not compiling with XPU. Could NOT find SYCL. "

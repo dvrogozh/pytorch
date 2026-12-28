@@ -7,6 +7,7 @@ endif()
 
 # "icx" is a closed source DPC++ compiler shipped with oneAPI Toolkits
 # "dpclang" is an open source DPC++ compiler shipped with Linux distros
+# "clang" is an upstream LLVM compiler with libsycl (experimental)
 
 # Check if the XPU_SYCL_COMPILER is NOT already set (e.g. from -D command line)
 if(NOT DEFINED XPU_SYCL_COMPILER)

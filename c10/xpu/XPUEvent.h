@@ -126,7 +126,7 @@ struct XPUEvent {
       } else {
         std::vector<sycl::event> event_list{event()};
         // Make this stream wait until event_ is completed.
-        stream.queue().ext_oneapi_submit_barrier(event_list);
+        submitBarrier(stream.queue(), event_list);
       }
 
       const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
@@ -173,10 +173,9 @@ struct XPUEvent {
  private:
   void assignEvent(sycl::queue& queue) {
     if (enable_timing_) {
-      event_ = std::make_unique<sycl::event>(
-          sycl::ext::oneapi::experimental::submit_profiling_tag(queue));
+      event_ = std::make_unique<sycl::event>(submitProfilingTag(queue));
     } else {
-      event_ = std::make_unique<sycl::event>(queue.ext_oneapi_submit_barrier());
+      event_ = std::make_unique<sycl::event>(submitBarrier(queue));
     }
   }
 

@@ -37,6 +37,7 @@
   }
 
 namespace {
+#ifndef PYTORCH_LIBSYCL_COMPAT
 const at::xpu::LevelZero& ze() {
   return at::globalContext().getLevelZero();
 }
@@ -503,6 +504,24 @@ PyObject* launch_kernel(PyObject* self, PyObject* args) {
   }
   END_HANDLE_TH_ERRORS
 }
+
+#else // PYTORCH_LIBSYCL_COMPAT
+
+PyObject* launch_kernel(PyObject* self, PyObject* args) {
+  HANDLE_TH_ERRORS
+  TORCH_CHECK_NOT_IMPLEMENTED(
+      false, "Launching of precompiled kernels requires sycl::kernel support.");
+  END_HANDLE_TH_ERRORS
+}
+
+PyObject* load_kernel(PyObject* self, PyObject* args) {
+  HANDLE_TH_ERRORS
+  TORCH_CHECK_NOT_IMPLEMENTED(
+      false, "Loading of precompiled kernels requires sycl::kernel support.");
+  END_HANDLE_TH_ERRORS
+}
+
+#endif // PYTORCH_LIBSYCL_COMPAT
 
 std::array<PyMethodDef, 2> StaticXpuLauncherMethods = {
     PyMethodDef{

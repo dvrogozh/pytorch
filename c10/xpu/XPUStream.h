@@ -6,6 +6,35 @@
 
 namespace c10::xpu {
 
+// Without the barrier extension fall back to blocking the host, which gives the
+// same guarantees. A default constructed event is already complete.
+inline sycl::event submitBarrier(sycl::queue& queue) {
+#ifdef SYCL_EXT_ONEAPI_ENQUEUE_BARRIER
+  return queue.ext_oneapi_submit_barrier();
+#else
+  queue.wait();
+  return sycl::event();
+#endif
+}
+
+inline void submitBarrier(
+    sycl::queue& queue,
+    const std::vector<sycl::event>& events) {
+#ifdef SYCL_EXT_ONEAPI_ENQUEUE_BARRIER
+  queue.ext_oneapi_submit_barrier(events);
+#else
+  sycl::event::wait(events);
+#endif
+}
+
+inline sycl::event submitProfilingTag(sycl::queue& queue) {
+#ifdef SYCL_EXT_ONEAPI_PROFILING_TAG
+  return sycl::ext::oneapi::experimental::submit_profiling_tag(queue);
+#else
+  return submitBarrier(queue);
+#endif
+}
+
 /*
  * Note [Stream Management]
  *
@@ -95,7 +124,13 @@ class C10_XPU_API XPUStream {
   /// Return true if all enqueued tasks in this stream have been completed,
   /// otherwise return false.
   bool query() const {
+#ifdef SYCL_EXT_ONEAPI_QUEUE_EMPTY
     return queue().ext_oneapi_empty();
+#else
+    // Can't poll the queue, so wait to make the answer correct.
+    queue().wait();
+    return true;
+#endif
   }
 
   /// Performs a blocking wait for the completion of all enqueued tasks in this
@@ -110,8 +145,12 @@ class C10_XPU_API XPUStream {
   }
 
   bool is_capturing() const {
+#ifdef SYCL_EXT_ONEAPI_GRAPH
     return queue().ext_oneapi_get_state() ==
         sycl::ext::oneapi::experimental::queue_state::recording;
+#else
+    return false;
+#endif
   }
 
   /// Return the priority that this stream is associated with. Lower numbers

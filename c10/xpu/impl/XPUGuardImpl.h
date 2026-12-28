@@ -137,12 +137,9 @@ struct XPUGuardImpl final : public c10::impl::DeviceGuardImplInterface {
 
     if (flag == EventFlag::BACKEND_DEFAULT) {
       // Use the profiling tag to record the event to enable timing feature.
-      xpu_event =
-          new sycl::event(sycl::ext::oneapi::experimental::submit_profiling_tag(
-              xpu_stream.queue()));
+      xpu_event = new sycl::event(submitProfilingTag(xpu_stream.queue()));
     } else {
-      xpu_event =
-          new sycl::event(xpu_stream.queue().ext_oneapi_submit_barrier());
+      xpu_event = new sycl::event(submitBarrier(xpu_stream.queue()));
     }
     *event = reinterpret_cast<void*>(xpu_event);
 
@@ -161,7 +158,7 @@ struct XPUGuardImpl final : public c10::impl::DeviceGuardImplInterface {
     auto* xpu_event = reinterpret_cast<sycl::event*>(event);
     std::vector<sycl::event> event_list{*xpu_event};
     const XPUStream xpu_stream(stream);
-    xpu_stream.queue().ext_oneapi_submit_barrier(event_list);
+    submitBarrier(xpu_stream.queue(), event_list);
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (C10_UNLIKELY(interp)) {
       (*interp)->trace_gpu_event_wait(

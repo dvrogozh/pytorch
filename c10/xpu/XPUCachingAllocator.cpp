@@ -1335,8 +1335,7 @@ class DeviceCachingAllocator {
     TORCH_INTERNAL_ASSERT(block->stream_uses.empty());
     for (auto& stream : streams) {
       block->event_count++;
-      xpu_events[stream].emplace_back(
-          stream.queue().ext_oneapi_submit_barrier(), block);
+      xpu_events[stream].emplace_back(submitBarrier(stream.queue()), block);
     }
   }
 
@@ -1476,12 +1475,14 @@ class DeviceCachingAllocator {
       size_t device_free = device_total -
           stats.reserved_bytes[static_cast<size_t>(StatType::AGGREGATE)]
               .current;
+#ifdef SYCL_EXT_INTEL_DEVICE_INFO
       // TODO: Remove the aspect check once the SYCL runtime bug is fixed on
       // affected devices.
       if (raw_device.has(sycl::aspect::ext_intel_free_memory)) {
         device_free =
             raw_device.get_info<sycl::ext::intel::info::device::free_memory>();
       }
+#endif
       std::string allowed_info;
       if (set_fraction) {
         allowed_info = format_size(allowed_memory_maximum) + " allowed; ";
@@ -1793,6 +1794,7 @@ class DeviceCachingAllocator {
   std::pair<size_t, size_t> getMemoryInfo() {
     const auto& device = c10::xpu::get_raw_device(device_index);
     const size_t total = device.get_info<sycl::info::device::global_mem_size>();
+#ifdef SYCL_EXT_INTEL_DEVICE_INFO
     TORCH_CHECK(
         device.has(sycl::aspect::ext_intel_free_memory),
         "The device (",
@@ -1803,6 +1805,11 @@ class DeviceCachingAllocator {
     const size_t free =
         device.get_info<sycl::ext::intel::info::device::free_memory>();
     return {free, total};
+#else
+    TORCH_CHECK_NOT_IMPLEMENTED(
+        false,
+        "The SYCL runtime doesn't support querying the available free memory.");
+#endif
   }
 
   double getMemoryFraction() {
@@ -2207,8 +2214,12 @@ class NativeCachingAllocator : public XPUAllocator {
   void enablePeerAccess(c10::DeviceIndex dev, c10::DeviceIndex dev_to_access) {
     assertValidDevice(dev);
     assertValidDevice(dev_to_access);
+#ifndef PYTORCH_LIBSYCL_COMPAT
     c10::xpu::get_raw_device(dev).ext_oneapi_enable_peer_access(
         c10::xpu::get_raw_device(dev_to_access));
+#else
+    TORCH_CHECK_NOT_IMPLEMENTED(false, "Peer access is not supported.");
+#endif
   }
 
   std::pair<size_t, size_t> getMemoryInfo(DeviceIndex device) override {

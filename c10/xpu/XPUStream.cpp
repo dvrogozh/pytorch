@@ -134,12 +134,17 @@ void initGlobalStreamState() {
 // Creates the reserved SYCL queue pools for the specified device. It should be
 // call only once.
 void initDeviceStreamState(DeviceIndex device) {
-  using namespace sycl::ext::oneapi::property;
   // Need to align with StreamIdType.
+#ifdef SYCL_EXT_ONEAPI_QUEUE_PRIORITY
+  using namespace sycl::ext::oneapi::property;
   const std::vector<sycl::property_list> properties = {
       {sycl::property::queue::in_order(), queue::priority_low()},
       {sycl::property::queue::in_order(), queue::priority_normal()},
       {sycl::property::queue::in_order(), queue::priority_high()}};
+#else
+  const std::vector<sycl::property_list> properties(
+      max_compile_time_stream_priorities, {sycl::property::queue::in_order()});
+#endif
   TORCH_CHECK(
       properties.size() == max_compile_time_stream_priorities,
       "The number of stream priorities should be equal to max_compile_time_stream_priorities");
@@ -214,6 +219,7 @@ int XPUStream::priority() const {
   StreamIdType st = streamIdType(stream_id);
   if (C10_UNLIKELY(st == StreamIdType::EXT)) {
     // Query external stream priority
+#ifdef SYCL_EXT_ONEAPI_QUEUE_PRIORITY
     using namespace sycl::ext::oneapi::property;
     if (queue().has_property<queue::priority_normal>()) {
       st = StreamIdType::NORMAL;
@@ -225,6 +231,9 @@ int XPUStream::priority() const {
       // Default priority for SYCL queue is normal.
       st = StreamIdType::NORMAL;
     }
+#else
+    st = StreamIdType::NORMAL;
+#endif
   }
   // See Note [XPU Stream priorities]
   return -static_cast<int>(st) + 1;

@@ -15,7 +15,7 @@ using namespace sycl::ext::oneapi::experimental;
   ((device_architecture) == architecture::intel_gpu_pvc || \
    (device_architecture) == architecture::intel_gpu_pvc_vg)
 
-static bool _xpu_graphs_debug = false;
+[[maybe_unused]] static bool _xpu_graphs_debug = false;
 
 MempoolId_t graph_pool_handle() {
   // set the second value by default
@@ -38,6 +38,7 @@ void XPUGraphImpl::register_generator_state(const at::Generator& generator) {
   xpu_gen->register_graph(this);
 }
 
+#ifdef SYCL_EXT_ONEAPI_GRAPH
 void XPUGraphImpl::capture_begin(
     MempoolId_t pool /*={0,0}*/,
     GraphCaptureMode capture_mode) {
@@ -257,6 +258,33 @@ void XPUGraphImpl::debug_dump(const std::string& debug_path) {
         "XPU Graphs debug not enabled, set with [graph].enable_debug_mode()");
   }
 }
+
+#else // SYCL_EXT_ONEAPI_GRAPH
+
+#define XPU_GRAPH_NOT_SUPPORTED() \
+  TORCH_CHECK_NOT_IMPLEMENTED(    \
+      false, "XPUGraph requires a SYCL compiler with sycl_ext_oneapi_graph.")
+
+void XPUGraphImpl::capture_begin(MempoolId_t, GraphCaptureMode) {
+  XPU_GRAPH_NOT_SUPPORTED();
+}
+void XPUGraphImpl::capture_end() {
+  XPU_GRAPH_NOT_SUPPORTED();
+}
+void XPUGraphImpl::instantiate() {
+  XPU_GRAPH_NOT_SUPPORTED();
+}
+void XPUGraphImpl::replay() {
+  XPU_GRAPH_NOT_SUPPORTED();
+}
+// Called by the destructor. There is nothing to release.
+void XPUGraphImpl::reset() {}
+void XPUGraphImpl::enable_debug_mode() {}
+void XPUGraphImpl::debug_dump(const std::string&) {
+  XPU_GRAPH_NOT_SUPPORTED();
+}
+
+#endif // SYCL_EXT_ONEAPI_GRAPH
 
 xpuGraph_t* XPUGraphImpl::raw_xpu_graph() {
   TORCH_CHECK(

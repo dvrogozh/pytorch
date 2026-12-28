@@ -44,7 +44,11 @@ void enumDevices(std::vector<std::unique_ptr<sycl::device>>& devices) {
   // See Note [Device Management] for more details.
   auto platform_list = sycl::platform::get_platforms();
   auto is_igpu = [](const sycl::device& device) {
+#ifndef PYTORCH_LIBSYCL_COMPAT
     return device.has(sycl::aspect::ext_oneapi_is_integrated_gpu);
+#else
+    return false;
+#endif
   };
 
   // Check if a platform contains at least one GPU (either iGPU or dGPU).
@@ -118,6 +122,7 @@ inline void initGlobalDevicePoolState() {
   TORCH_CHECK(
       gDevicePool.devices.size() <= std::numeric_limits<DeviceIndex>::max(),
       "Too many XPU devices, DeviceIndex overflowed!");
+#ifdef SYCL_EXT_ONEAPI_DEVICE_ARCHITECTURE
   // Check each device's architecture and issue a warning if it is older than
   // the officially supported range (Intel GPUs starting from Arc (Alchemist)
   // series).
@@ -134,6 +139,7 @@ inline void initGlobalDevicePoolState() {
           "https://docs.pytorch.org/docs/main/notes/get_start_xpu.html#hardware-prerequisite");
     }
   }
+#endif
 
   // The default context is utilized for each Intel GPU device, allowing the
   // retrieval of the context from any GPU device.
@@ -183,15 +189,22 @@ void initDeviceProperties(DeviceProp* device_prop, DeviceIndex device) {
   device_prop->platform_name =
       raw_device.get_info<device::platform>().get_info<platform::name>();
 
+  AT_FORALL_XPU_DEVICE_ASPECT(ASSIGN_DEVICE_HAS_ASPECT);
+
+#ifndef PYTORCH_LIBSYCL_COMPAT
   AT_FORALL_XPU_EXT_DEVICE_PROPERTIES(ASSIGN_EXT_DEVICE_PROP);
 
   ASSIGN_DEVICE_ASPECT(is_integrated_gpu)
 
-  AT_FORALL_XPU_DEVICE_ASPECT(ASSIGN_DEVICE_HAS_ASPECT);
-
   AT_FORALL_XPU_EXP_CL_ASPECT(ASSIGN_EXP_CL_ASPECT);
 
   AT_FORALL_XPU_EXP_DEVICE_PROPERTIES(ASSIGN_EXP_DEVICE_PROP);
+#else
+  // The rest can't be queried and stays zero-initialized.
+#define ASSIGN_EXT_DEVICE_PROP_DEFAULT(property, aspect_tag, default_value) \
+  device_prop->property = default_value;
+  AT_FORALL_XPU_EXT_DEVICE_PROPERTIES(ASSIGN_EXT_DEVICE_PROP_DEFAULT);
+#endif
 
 #if SYCL_COMPILER_VERSION >= 20260100
   // TODO: Remove once driver supports querying Xe topology properties.

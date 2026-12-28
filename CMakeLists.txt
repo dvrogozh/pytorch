@@ -303,6 +303,7 @@ else()
 endif()
 
 option(USE_XPU "Use XPU" ON)
+option(BUILD_EAGER_MODE "Build all XPU operators. If OFF, build only cmake/xpu_op_allowlist.txt" ON)
 option(USE_MTIA "Use MTIA" OFF)
 cmake_dependent_option(
   BUILD_LAZY_CUDA_LINALG "Build cuda linalg ops as separate library" ON

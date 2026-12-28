@@ -717,6 +717,7 @@ def gen_aoti_c_shim_files(
     extra_cuda_headers: str,
     extend_aoti_c_shim: bool,
     update_aoti_c_shim: bool,
+    partial_backends: Sequence[DispatchKey] = (),
 ) -> None:
     structured_func_group_dict = {}
     for func_group in structured_native_functions:
@@ -759,7 +760,7 @@ def gen_aoti_c_shim_files(
                 header_file_name,
                 lambda: new_header,
             )
-        else:
+        elif dispatch_key not in partial_backends:
             try:
                 with open(
                     os.path.join(aoti_fm.install_dir, header_file_name)

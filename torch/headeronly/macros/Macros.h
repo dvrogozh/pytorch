@@ -498,11 +498,7 @@ __host__ __device__
 #if defined(NDEBUG)
 extern "C" {
 #if defined(__SYCL_DEVICE_ONLY__)
-extern SYCL_EXTERNAL void __assert_fail(
-    const char* expr,
-    const char* file,
-    unsigned int line,
-    const char* func);
+// Declared by SYCL headers.
 #elif (defined(__EMSCRIPTEN__))
 // As defined in assert.h in the Emscripten stdlib
 _Noreturn void __assert_fail(

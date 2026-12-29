@@ -190,6 +190,8 @@ python -c 'import torch; t = torch.tensor([1.0, 2.0, 3.0], device="xpu:0"); prin
 python -c 'import torch; print(torch.ones(2, 3, device="xpu:0"), torch.zeros(3, device="xpu:0"), torch.full((3,), 2.5, device="xpu:0"))'
 python -c 'import torch; t = torch.tensor([[1.0, 5.0], [3.0, 4.0]], device="xpu:0"); print(t.sum(), t.mean(dim=1), t.argmax())'
 python -c 'import torch; x = torch.tensor([1.0, 2.0, 3.0], device="xpu:0", requires_grad=True); (x * x).sum().backward(); print(x.grad)'
+python -c 'import torch; print(torch.rand(3, device="xpu:0"), torch.randn(3, device="xpu:0"), torch.randperm(5, device="xpu:0"))'
+python -c 'import torch; t = torch.randn(1000, device="xpu:0"); print(t.sort()[0][:3], t.topk(3)[0], t.exp().cumsum(0)[-1])'
 ```
 
 C++ tests:
@@ -203,8 +205,7 @@ Known failures:
 | Test | Reason |
 |---|---|
 | `XPUDeviceTest.PointerGetDevice`, `XpuDeviceTest.getDeviceFromPtr`, `XpuDeviceTest.getGlobalIdxFromDevice` | no `sycl::get_pointer_type` in libsycl |
-| `XPUGuardTest.EventBehavior` | no event profiling in libsycl |
-| `XpuGeneratorTest.testRNGForking` | `normal_` is not in the allowlist |
+| `XPUGuardTest.EventBehavior` | libsycl reports that the device does not support profiling of events |
 
 # 6. Extended tests
 
@@ -221,43 +222,93 @@ All tests have to pass. Pass names of files to run only some of them, `-j` to ch
 | `test_creation.py` | `ones`, `zeros`, `full`, their `_like` variants, `fill_` and `zero_` |
 | `test_reductions.py` | `sum`, `mean`, `argmax`, `argmin`, `min`, `max` |
 | `test_operators.py` | arithmetic, comparison, masks, `cat`, `index_add`, type casts |
+| `test_random.py` | random generators: `rand`, `randn`, `randint`, `randperm`, dropout, `multinomial` and others |
 | `test_print.py` | `repr` of tensors is the same as on CPU |
 | `test_autograd.py` | gradients of simple functions and a small training loop |
 | `test_sycl.py` | builds and runs programs from the `sycl` folder, which test the overlay header without PyTorch |
 
-When a new operator is enabled, add tests for it there.
+These cover basic operators and problems which were found on the way. The rest of the operators is covered by the [PyTorch test suite](#pytorch-test-suite).
 
 ## Tools
 
 `XPU_CLANG/tools` has scripts which help to find problems early:
 
-* `check_kernels.py` compiles device code of the built kernels with `ocloc`, so problems of the GPU driver are found without running each kernel. Takes names of kernel source files, or checks everything in about 2 minutes on 96 cores.
+* `check_kernels.py` compiles device code of the built kernels with `ocloc`, so problems of the GPU driver are found without running each kernel. It also reports functions which kernels call but nobody provides. Takes names of kernel source files, or checks everything in about 2 minutes on 96 cores. At the moment 565 of 24274 device images fail, all because of [complex math functions](#8-known-limitations).
+* `run_pytorch_tests.py` runs test files of PyTorch in parallel, continues after crashes and groups failures by reason.
 * `watch_build.sh` watches a build which runs in background and reports stalls, too long compilation, errors and low memory.
 
 ## PyTorch test suite
 
-Tests from `$PYTORCH_SRC/test` can be run for XPU with a name filter:
+Use the runner to run test files from `$PYTORCH_SRC/test` for XPU. It stores results of each test in the output folder:
 
 ```
-PYTORCH_TESTING_DEVICE_ONLY_FOR=xpu python $PYTORCH_SRC/test/test_reductions.py -v -k '*mean*xpu*'
+python $PYTORCH_SRC/XPU_CLANG/tools/run_pytorch_tests.py -o /tmp/results test_reductions.py test_ops.py
 ```
 
-At the moment most of the tests fail since operators are missing. Of 1244 tests of `sum`, `mean`, `argmax` and `argmin` 11 pass, 60 are skipped, 24 fail as expected by the suite, and the rest stop on these errors:
+Option `-k` selects tests by name. To debug a single test run it directly:
 
-| Error | Tests |
+```
+cd $PYTORCH_SRC/test
+PYTORCH_TESTING_DEVICE_ONLY_FOR=xpu python test_reductions.py TestReductionsXPU.test_mean_xpu_float32
+```
+
+Results of the Debug build. Most of the skipped tests are marked in PyTorch as not working on XPU, or need flash attention (`test_transformers.py`):
+
+| File | Tests | Passed | Failed | Skipped or expected to fail |
+|---|---|---|---|---|
+| `nn/test_embedding.py` | 146 | 82 | 34 | 30 |
+| `test_accelerator.py` | 16 | 12 | 3 | 1 |
+| `test_binary_ufuncs.py` | 13344 | 12454 | 212 | 678 |
+| `test_bmm_outer_product.py` | 11 | 2 | 8 | 1 |
+| `test_content_store.py` | 4 | 4 | 0 | 0 |
+| `test_custom_ops.py` | 31 | 13 | 5 | 13 |
+| `test_dlpack.py` | 159 | 18 | 99 | 42 |
+| `test_foreach.py` | 3746 | 3610 | 42 | 94 |
+| `test_indexing.py` | 191 | 142 | 36 | 13 |
+| `test_native_mha.py` | 54 | 1 | 52 | 1 |
+| `test_python_dispatch.py` | 20 | 18 | 2 | 0 |
+| `test_reductions.py` | 4749 | 4430 | 93 | 226 |
+| `test_utils.py` | 6 | 5 | 1 | 0 |
+| `test_view_ops.py` | 280 | 271 | 6 | 3 |
+| `test_xpu.py` | 165 | 82 | 69 | 14 |
+| `test_modules.py` | 3690 | 2402 | 861 | 427 |
+| `test_ops.py` | 24213 | 2378 | 356 | 21479 |
+| `test_transformers.py` | 70756 | 8 | 167 | 70581 |
+| `test_ops_fwd_gradients.py` | 3216 | 1393 | 410 | 1413 |
+| `test_ops_gradients.py` | 5430 | 1573 | 456 | 3401 |
+| Other 93 files: Inductor, `test/xpu`, distributed, Dynamo | 10122 | 369 | 2674 | 7079 |
+| Total | 140349 | 29267 | 5586 | 105496 |
+
+These are all tests with XPU or XCCL in the name. 40971 of them can run on XPU, not counting flash attention: the rest is skipped with any build. 35157 were executed, 5814 need Triton, XCCL or other missing packages. See [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md) for details.
+
+Reasons of failures:
+
+| Reason | Tests |
 |---|---|
-| no `uniform_`, `random_` or `normal_`, used to make test data | 1127 |
-| free memory of a device can't be queried with libsycl | 14 |
-| no other operators: `le`, `bitwise_or`, `all`, `max` with dimension | 8 |
+| Matrix multiplication, convolution and attention, which need oneDNN | 2955 |
+| Triton is not installed | 968 |
+| Softmax and normalization are not built | 483 |
+| Complex math functions | 465 |
+| `test_dtypes`: some data types of an operator do not work for the reasons above | 160 |
+| No `sycl::get_pointer_type`, used by DLPack and COW tensors | 144 |
+| `test_xpu_expandable_segments.py`: mostly no `sycl_ext_oneapi_virtual_mem` | 80 |
+| `index_reduce` is disabled | 68 |
+| No query of free memory | 69 |
+| No XCCL | 61 |
+| No `sycl_ext_oneapi_graph` | 43 |
+| Sparse tensors are not enabled | 35 |
+| Less accurate results | 7 |
+| Local memory over 64 KB | 3 |
+| Other | 45 |
 
-None of the tests fails because of a wrong result. `test_tensor_creation_ops.py` does not run for XPU: it does not pass `allow_xpu=True` to `instantiate_device_type_tests`.
+"Other" are mostly environment issues, `repeat_interleave`, and event profiling. Failures of `test_xpu.py` which are caused by missing features of libsycl are included in the table. The first run after a build is slower since kernels are not in the cache of the GPU driver yet; the first 20 files took about 40 minutes. Run `test_xpu_expandable_segments.py` directly: the runner imports files, so the setting which this file tests is not enabled. 39 gradient tests of complex128 need more than 2 minutes, use a larger `-t` for them.
 
 # 7. How unsupported features are cut off
 
 To keep rebases cheap, prefer these mechanisms in the order given over editing upstream code:
 
 1. **Overlay header** `c10/xpu/libsycl_compat/sycl/sycl.hpp`. It is found before `sycl/sycl.hpp` of LLVM, includes it, defines `PYTORCH_LIBSYCL_COMPAT` and adds missing SYCL declarations. Math functions are implemented with SPIR-V OpenCL builtins (`__spirv_ocl_*`). Local memory is an array of a fixed size, see [Known limitations](#8-known-limitations). Host APIs which can't be implemented throw an exception.
-2. **Operator allowlist** `cmake/xpu_op_allowlist.txt`. It lists operators registered for XPU with `BUILD_EAGER_MODE=OFF`; `native_functions.yaml` is not modified. Kernel sources are selected in `src/ATen/CMakeLists.txt` of torch-xpu-ops.
+2. **Operator allowlist** `cmake/xpu_op_allowlist.txt`. It lists operators registered for XPU with `BUILD_EAGER_MODE=OFF`; `native_functions.yaml` is not modified. Kernel sources which clang can't build are excluded in `src/ATen/CMakeLists.txt` of torch-xpu-ops.
 3. **Guards in place** for everything else: with the DPC++ feature macro (`SYCL_EXT_*`) if DPC++ defines one, or with `PYTORCH_LIBSYCL_COMPAT` otherwise. Check that the macro really exists in DPC++, or the feature gets silently disabled for `icpx` as well.
 
 Free function kernels are not supported by LLVM. Prefer releases and kernels which do not use them.
@@ -270,28 +321,36 @@ Free function kernels are not supported by LLVM. Prefer releases and kernels whi
 * Failed `assert` and `SYCL_KERNEL_ASSERT` in kernels are ignored since libsycl has no device assert: the overlay header provides an empty `__assert_fail`. Mind this when enabling operators which check indices this way.
 * One unresolved symbol in a kernel library fails JIT of all kernels in it with `ZE_RESULT_ERROR_MODULE_LINK_FAILURE`. Look for `Unresolved Symbol` in the output. The usual reason is a libm function called through `std::`, see `cabs` in the overlay header for an example of a fix.
 * `sycl::local_accessor` is limited to 64 KB for all accessors of a kernel, larger requests throw an exception. Kernels which use it always occupy 64 KB of local memory. For example, `index_add` for complex128 with more than 16 indices does not work.
-* Float32 division of tensors is not correctly rounded: results may differ from CPU in the last digits. clang does not have the `-foffload-fp32-prec-div` and `-foffload-fp32-prec-sqrt` options of DPC++. Float64 division is exact.
-* `[[sycl::reqd_sub_group_size]]` is ignored by clang. Check kernels which rely on it, for example sorting, before enabling them.
-* Unsigned overflow checks such as `a + b < a` in kernels fail with `undefined reference to __spirv_IAddCarry`: LLVM turns them into `OpIAddCarry`, which is not supported by the GPU driver (checked with IGC 2.11.54). See the workaround in `Reduce.h` of torch-xpu-ops.
+* Float32 division of tensors is not correctly rounded: results may differ from CPU in the last digits. With `rounding_mode="trunc"` the result can be off by 1, also for integers which are divided as float32. clang does not have the `-foffload-fp32-prec-div` and `-foffload-fp32-prec-sqrt` options of DPC++. Float64 division is exact.
+* Complex math functions do not work: `exp`, `log`, `sqrt`, `pow`, `sin`, `tanh` and similar for complex types fail with `ZE_RESULT_ERROR_MODULE_LINK_FAILURE`. `std::complex` calls `cexp`, `cpow` and others from libm, which is not available on device. Arithmetic and `abs` of complex types work. Functions for real types are builtins due to `-fno-math-errno`, or are defined in the overlay header.
+* `softmax`, `log_softmax`, batch, layer, RMS and weight normalization, `repeat_interleave`, int4 `mm` are not built. They need group functions, multi-dimensional `local_accessor` and other features which the overlay header does not have, or free function kernels.
+* Matrix multiplication, convolution and most of attention need oneDNN, which is disabled.
+* 16 of the operators in the allowlist run on CPU since oneMKL is disabled: FFT, `dot`, `vdot`, and dense linear algebra such as `linalg_inv_ex` and `linalg_solve_triangular`.
+* `[[sycl::reqd_sub_group_size]]` is ignored by clang. Kernels got sub-groups of 32 work-items on the reference GPU, no failures because of this were found.
+* A kernel can't be submitted with an empty range: libsycl fails on an assert. DPC++ ignores such kernels.
+* Unsigned overflow checks such as `a + b < a` in kernels, checks of `i > 0` next to `i - 1`, and some simple counting loops fail with `undefined reference to __spirv_IAddCarry`: LLVM turns them into `OpIAddCarry`, which is not supported by the GPU driver (checked with IGC 2.11.54). See workarounds in `Reduce.h`, `Philox4x32.h`, `UniqueKernels.cpp`, `UnfoldBackwardKernels.cpp` and `AveragePool3dKernels.cpp` of torch-xpu-ops.
 * GPU driver crashes on some kernels compiled with `-O0`, for example `min` and `max`.
 * `index_reduce` is disabled: it gives wrong results for more than 16 indices since the kernels sum values in local memory for all types of reduction. This is an issue of torch-xpu-ops, its `main` had the same code on 2026-12-28.
+* `embedding_renorm_`, which implements `max_norm` of embeddings, may scale a row twice if its index is repeated in different rows of 2D indices, for example `[[1, 3], [1, 7]]`: indices are sorted only along the last dimension. This is an issue of torch-xpu-ops, its `main` had the same code on 2026-12-29.
 * `min` and `max` miss memory fences between work-groups, which were added later in [torch-xpu-ops#6187](https://github.com/intel/torch-xpu-ops/pull/6187).
 * Ahead-of-time compilation does not work yet: a small test builds, but fails at runtime with `Incompatible device image`, with or without `-r`. The reason was not investigated.
 * Builds with `icpx` and `dpclang` from these branches were not verified.
 
 # 9. Next steps
 
-1. Enable `uniform_`, `random_` and `normal_`: `torch.rand`, `torch.randn` and most of the PyTorch test suite need them. Enable `le` as well: `assertEqual` of the test suite uses it to compare tensors on device.
-2. Enable `RandpermKernel.cpp` and `TransposeKernel.cpp`: these were disabled because of `sycl::local_accessor`, which is available in the overlay header now.
+1. Complex math functions: implement them in the overlay header, or build `libc` of LLVM for SPIR-V if it has them.
+2. `softmax` and `log_softmax`, then normalization: extend `local_accessor` and add group functions to the overlay header.
+3. Matrix multiplication and convolution: check if oneDNN can be built with upstream clang.
+4. Fix `index_reduce` and `embedding_renorm_` in torch-xpu-ops.
 
 # 10. Maintenance
 
 To enable an operator:
 
 1. Add its name with overload to `cmake/xpu_op_allowlist.txt`.
-2. Add its kernel sources to the `BUILD_EAGER_MODE` filters in `third_party/torch-xpu-ops/src/ATen/CMakeLists.txt`.
-3. Rebuild and run the operator: missing device symbols show up only at runtime.
-4. Add tests to `XPU_CLANG/tests` and run [Extended tests](#6-extended-tests).
+2. Remove its kernel sources from the `BUILD_EAGER_MODE` filters in `third_party/torch-xpu-ops/src/ATen/CMakeLists.txt` if they are there.
+3. Rebuild and run `XPU_CLANG/tools/check_kernels.py`: missing device functions show up only at runtime otherwise.
+4. Run tests of the operator from the [PyTorch test suite](#pytorch-test-suite) and all of the [Extended tests](#6-extended-tests).
 
 After an LLVM update:
 

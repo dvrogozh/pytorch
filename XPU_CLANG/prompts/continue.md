@@ -2,7 +2,7 @@
 
 Starts the next step of the work. Before using it:
 
-* Update the step number in branch names, "Task" and the tests in "Done means". The example is for the first item of "What is next" in [HANDOFF.md](../HANDOFF.md).
+* Update "Task" and "Done means". The example is for `softmax` from "Next steps" in [XPU_CLANG.md](../../XPU_CLANG.md).
 * PyTorch has to be built already, see [replicate.md](replicate.md) for a new machine.
 
 ```
@@ -13,18 +13,17 @@ First check the starting point: this repository and third_party/torch-xpu-ops ar
 on branch clang-2.14 and clean, PyTorch is built from it, and
 XPU_CLANG/tests/run.py passes. If not, stop and tell me.
 
-Then create local branches clang-2.14-3 from clang-2.14 in both repositories and
-work there. Do not change clang-2.14 and branches of the previous steps.
+Work in the local clang-2.14 branches of both repositories. Do not change commits
+which are pushed already, and do not change branches of the previous steps.
 
-Task: enable uniform_, random_, normal_ and le, so that torch.rand and torch.randn
-work on XPU.
+Task: enable softmax and log_softmax. Extend the overlay header with what they need.
 
 Done means:
-- new tests in XPU_CLANG/tests, and all tests there pass
+- softmax and log_softmax tests of test/test_ops.py and test/test_modules.py pass
+- XPU_CLANG/tests/run.py passes, and check_kernels.py has no new failures
 - C++ tests have no failures except for the known ones from "Verify"
-- sum/mean/argmax/argmin tests of test/test_reductions.py are rerun, and the
-  numbers in XPU_CLANG.md are updated
-- one-liners added to "Verify", and the step added to the log in HANDOFF.md
+- numbers in "PyTorch test suite" and limitations in XPU_CLANG.md are updated, and
+  the step is added to the log in HANDOFF.md
 
 Commit in small new commits, do not amend existing ones and do not push. Show me a
 short plan before you change code, and stop for my review at the end.

@@ -5,10 +5,9 @@ Notes for an AI agent or an engineer who continues this work. [XPU_CLANG.md](../
 # Rules of the work
 
 * The goal is to keep future rebases cheap. Prefer the overlay header, the allowlist and filters over edits in upstream code.
-* The published branch is `clang-2.14`, with the same name in PyTorch and torch-xpu-ops. Work goes in local step branches `clang-2.14-<step>`, created from it in both repositories. Set `third_party/xpu.txt` to the name of the step branch while working, and back to `clang-2.14` for publishing.
-* A finished step stays as a local backup and is not changed anymore.
+* The published branch is `clang-2.14`, with the same name in PyTorch and torch-xpu-ops. Since step 3 the work goes directly in the local `clang-2.14`. Steps 1 and 2 were done in branches `clang-2.14-1` and `clang-2.14-2`, which stay as local backups and are not changed anymore.
 * Commits of `clang-2.14` which are pushed already are not amended, squashed or reordered. New work is added on top of them as new commits. How to arrange the new commits before they are published is decided by the owner of the branches each time: ask, do not assume that it is the same as before.
-* Within a step add new commits, do not amend existing ones unless asked. Pushing is done by the owner of the branches.
+* Pushing is done by the owner of the branches.
 * Fixes which can go upstream are separate commits: `__assert_fail` in `Macros.h`, the reduction tail in `Reduce.h` of torch-xpu-ops.
 * Fixes from `main` of torch-xpu-ops are not cherry-picked unless they are needed to build. This was decided for `Reduce.h` (#6187, #6247).
 * Build PyTorch only with the `pip install` command from XPU_CLANG.md, never with `ninja` or `cmake`.
@@ -19,16 +18,16 @@ Notes for an AI agent or an engineer who continues this work. [XPU_CLANG.md](../
 A typical cycle to enable an operator:
 
 1. Add the operator and its sources as described in "Maintenance" of XPU_CLANG.md. A host source file registers all operators it implements, so it often needs more kernels than the operator itself.
-2. Build in background and run `tools/watch_build.sh`. A full Debug build takes about 6 minutes on 96 cores. A build which takes much longer is a sign of a problem: a wrong set of device flags once made it hang for 26 minutes.
+2. Build in background and run `tools/watch_build.sh`. A full Debug build takes about 10 minutes on 96 cores. A build which takes much longer is a sign of a problem: a wrong set of device flags once made it hang for 26 minutes.
 3. Run `tools/check_kernels.py` for new kernels. It compiles their device code with `ocloc` and shows problems of the GPU driver without running kernels.
-4. Add tests to `tests` and run `tests/run.py`. Then run the C++ tests from "Verify".
+4. Run tests of the operator from the PyTorch test suite with `tools/run_pytorch_tests.py`, and `tests/run.py`. Then run the C++ tests from "Verify".
 
 Useful to know:
 
 * While configuring, cmake checks out the branch from `third_party/xpu.txt` in `third_party/torch-xpu-ops`. The branch name there has to match the branch you work on.
 * To rewrite history without rebuilding everything, do it in a temporary `git worktree` and then switch the main tree: only files which differ get new timestamps. The build directory depends on them.
 * A change of `cmake/xpu_op_allowlist.txt` regenerates headers and rebuilds from a few dozens to 600 files.
-* Missing operators in tests are reported as `Could not run 'aten::...' with arguments from the 'XPU' backend`. This lists what to enable next.
+* Missing operators in tests are reported as `Could not run 'aten::...' with arguments from the 'XPU' backend` or `The operator 'aten::...' is not currently implemented for the XPU device`. This lists what to enable next.
 * Neither `pytest` nor linters which need `lintrunner init` are installed in the reference environment. `clang-format` of LLVM works.
 * Kernels are looked up by name at runtime. An attempt to replace a kernel with `LD_PRELOAD` silently runs the original one.
 * Mind the order of options in `SYCL_COMPILE_FLAGS`: `-g -O0` of Debug build come late, so device options have no effect unless they are the last.
@@ -63,10 +62,27 @@ Useful to know:
 
 **Tests and tools** were moved from scratch files to this folder.
 
+## Step 3, all operators which can be built
+
+**Goal.** Run the PyTorch test suite, with only one or two line additions to the overlay header. What needs more was left for later.
+
+**Operators.** All 149 kernel files which were not built before were compiled one by one. 103 compiled as is, 33 more after small additions to the overlay header, 13 can't be built. So filters in torch-xpu-ops now list what is excluded instead of what is included, and the allowlist has 713 operators. 697 of them run on GPU, the other 16 (FFT, dense linear algebra, `dot`) run on CPU without oneMKL.
+
+**`OpIAddCarry` again.** 321 device images of these kernels had it, found by `check_kernels.py`. Sources were random generators (carry of the Philox counter) and loops which LLVM rewrites. `clang-sycl-linker` does not accept `-mllvm`, so the sources were changed. The new Philox counter was compared with the old one on 10 million values.
+
+**No libm on device.** Many float functions failed at runtime with unresolved symbols such as `expf`, though the same functions worked for double: the SPIR-V backend takes a call of `exp` as an OpenCL builtin, but does not know `expf`. By default clang keeps calls of libm since these set `errno`. `-fno-math-errno` for device code turns them into builtins. Seven functions without a builtin are defined in the overlay header. `ocloc` does not report unresolved functions, so `check_kernels.py` looks for them in SPIR-V on its own.
+
+**Complex functions** were left out: these need real implementations. Using the generic versions of libstdc++ (`_GLIBCXX_USE_C99_COMPLEX`) was considered, but not tried: these are less accurate.
+
+**`embedding_renorm_` did nothing.** Its kernel did not derive from `__SYCL_KER_CONFIG_CONVENTION__`, so its local memory was never allocated. It is a bug of torch-xpu-ops, `main` has another implementation as of 2026-12-29. Not checked with DPC++.
+
+The operator has one more bug which was left as is: duplicates in different rows of 2D indices are not removed, and two work-groups scale the same row. It fails in about 80% of new processes in the first few calls, but almost never later. It looked like a wrong barrier at first, so repeat suspicious kernels in new processes.
+
+**Known differences from CPU.** `div` with `rounding_mode="trunc"` because of float32 division, `digamma` next to its poles, `airy_ai` for large negative inputs, where the CPU result is not exact as well.
+
 ## What is next
 
-1. `uniform_`, `random_`, `normal_`, then `torch.rand`, `torch.randn` and most of `test_reductions.py`. Add `le`, which is used by `assertEqual` on device. `XpuGeneratorTest.testRNGForking` has to pass with `normal_`.
-2. `arange`.
-3. `exp`, `sqrt`, `sin`, `where`. Then `softmax`, `relu`, `sort`, `randperm`. Check sub-group size assumptions in sorting: `reqd_sub_group_size` is ignored by clang.
-4. `matmul` needs oneDNN, which is disabled for now.
-5. Release build was verified at the end of step 1, but not since then.
+See "Next steps" in XPU_CLANG.md. Besides that:
+
+* Release build was verified at the end of step 1, but not since then.
+* `TestXpuTrace.test_event_creation_callback` fails since addresses of an event do not match. It was not investigated.

@@ -2,7 +2,7 @@ import torch
 from torch.testing._internal.common_device_type import dtypes, instantiate_device_type_tests
 from torch.testing._internal.common_utils import parametrize, run_tests, TestCase
 
-from common import check, COMPLEX, DTYPES, FLOATS, INTS, layouts, make_data
+from common import check, COMPLEX, DTYPES, FLOATS, INTS, layouts, make_data, REDUCED
 
 
 SHAPES = ((1,), (7,), (1023,), (64, 33), (5, 1000, 3), (1 << 20,), (3000001,))
@@ -75,6 +75,37 @@ class TestOperators(TestCase):
         values = torch.tensor([float("nan"), float("inf"), -float("inf"), 1.0], dtype=dtype)
         check(self, values.to(device).isfinite(), values.isfinite())
         check(self, values.to(device).isnan(), values.isnan())
+
+    @dtypes(torch.float32, torch.float64)
+    def test_math(self, device, dtype):
+        # Float variants of these are functions of libm, which is not available in kernels
+        cpu = make_data((64, 33), dtype).abs() / 7 + 0.1
+        xpu = cpu.to(device)
+        for name in ("erf", "erfc", "expm1", "lgamma", "log1p", "exp", "log", "sin", "cos", "tan", "sqrt"):
+            check(self, getattr(xpu, name)(), getattr(cpu, name)(), rtol=1e-4, atol=1e-5)
+            foreach = getattr(torch, f"_foreach_{name}")
+            check(self, foreach([xpu, xpu[1:]])[1], getattr(cpu[1:], name)(), rtol=1e-4, atol=1e-5)
+        for name in ("hypot", "nextafter", "pow", "atan2", "fmod", "floor_divide", "logaddexp"):
+            op = getattr(torch, name)
+            check(self, op(xpu, xpu.flip(0)), op(cpu, cpu.flip(0)), rtol=1e-4, atol=1e-5)
+
+    @dtypes(*FLOATS)
+    def test_embedding_renorm(self, device, dtype):
+        cpu = make_data((9, 33), dtype) + 1
+        # Duplicates in different rows of 2D indices are not removed, see "Known limitations"
+        index = torch.tensor([1, 3, 1, 7])
+        for norm in (1, 2, 3):
+            weight = cpu.abs().to(device, copy=True)
+            torch.embedding_renorm_(weight, index.to(device), 2, norm)
+            expected = torch.embedding_renorm_(cpu.abs().double(), index, 2, norm)
+            # CPU and XPU add different epsilons to the norm
+            tolerance = 2e-2 if dtype in REDUCED else 1e-5
+            check(self, weight, expected.to(dtype), rtol=tolerance, atol=tolerance)
+
+    @dtypes(torch.float32)
+    def test_foreach_empty(self, device, dtype):
+        empty = torch.empty(0, device=device, dtype=dtype)
+        self.assertEqual([t.shape for t in torch._foreach_add([empty, empty], 1)], [empty.shape] * 2)
 
     @dtypes(*INTS, torch.bool)
     def test_bitwise(self, device, dtype):

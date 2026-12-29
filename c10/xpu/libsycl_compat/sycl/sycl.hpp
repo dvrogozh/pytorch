@@ -83,6 +83,14 @@ T abs(T x) {
   return x < 0 ? -x : x;
 }
 
+using std::max;
+using std::min;
+
+template <typename T>
+T clamp(T x, T low, T high) {
+  return min(max(x, low), high);
+}
+
 inline uint32_t mul_hi(uint32_t x, uint32_t y) {
   return static_cast<uint32_t>((static_cast<uint64_t>(x) * y) >> 32);
 }
@@ -127,6 +135,7 @@ inline uint32_t mul_hi(uint32_t x, uint32_t y) {
   _(fmin)                 \
   _(fmod)                 \
   _(hypot)                \
+  _(nextafter)            \
   _(pow)
 
 #ifdef __SYCL_DEVICE_ONLY__
@@ -144,7 +153,7 @@ _COMPAT_MATH_2(_COMPAT_DECLARE_2)
 #undef _COMPAT_DECLARE_1
 #undef _COMPAT_DECLARE_2
 
-// std::abs(std::complex) calls these, there is no libm on device.
+// Host code called from kernels uses these, there is no libm on device.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnonportable-sycl"
 extern "C" [[clang::sycl_external]]
@@ -154,6 +163,36 @@ __attribute__((weak)) float cabsf(float _Complex z) noexcept {
 extern "C" [[clang::sycl_external]] __attribute__((weak)) double cabs(
     double _Complex z) noexcept {
   return __spirv_ocl_hypot(__real__ z, __imag__ z);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float erff(
+    float x) noexcept {
+  return __spirv_ocl_erf(x);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float erfcf(
+    float x) noexcept {
+  return __spirv_ocl_erfc(x);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float expm1f(
+    float x) noexcept {
+  return __spirv_ocl_expm1(x);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float lgammaf(
+    float x) noexcept {
+  return __spirv_ocl_lgamma(x);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float log1pf(
+    float x) noexcept {
+  return __spirv_ocl_log1p(x);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float hypotf(
+    float x,
+    float y) noexcept {
+  return __spirv_ocl_hypot(x, y);
+}
+extern "C" [[clang::sycl_external]] __attribute__((weak)) float nextafterf(
+    float x,
+    float y) noexcept {
+  return __spirv_ocl_nextafter(x, y);
 }
 #pragma clang diagnostic pop
 
@@ -216,6 +255,16 @@ inline double frexp(double x, int* exp) {
 }
 inline half frexp(half x, int* exp) {
   return half(frexp(static_cast<float>(x), exp));
+}
+
+template <typename T>
+T fma(T x, T y, T z) {
+  return __builtin_elementwise_fma(x, y, z);
+}
+
+template <typename T>
+T pown(T x, int n) {
+  return pow(x, static_cast<T>(n));
 }
 
 namespace native {
@@ -429,6 +478,9 @@ class multi_ptr {
   T* operator->() const {
     return ptr_;
   }
+  multi_ptr operator+(std::ptrdiff_t n) const {
+    return multi_ptr(ptr_ + n);
+  }
 
  private:
   T* ptr_ = nullptr;
@@ -450,6 +502,9 @@ class local_accessor {
 
   T& operator[](size_t index) const requires(Dims == 1) {
     return data()[index];
+  }
+  T* operator[](size_t index) const requires(Dims == 2) {
+    return data() + index * range_[1];
   }
   T& operator[](id<Dims> index) const {
     size_t linear = index[0];

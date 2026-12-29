@@ -13,7 +13,8 @@ Contents:
 7. [Known limitations](#7-known-limitations)
 8. [Next steps](#8-next-steps)
 9. [Maintenance](#9-maintenance)
-10. [Appendix A. Key LLVM PRs](#appendix-a-key-llvm-prs)
+10. [Experiment: device link with -r](#10-experiment-device-link-with--r): specific to this branch
+11. [Appendix A. Key LLVM PRs](#appendix-a-key-llvm-prs)
 
 # 1. Current state
 
@@ -21,8 +22,8 @@ Update this section on each rebase or LLVM update.
 
 | Component | Repository | Branch | Based on |
 |---|---|---|---|
-| PyTorch | https://github.com/dvrogozh/pytorch | `clang-2.14-1` | `release/2.14` at `8e712d00397` |
-| torch-xpu-ops | https://github.com/dvrogozh/torch-xpu-ops | `clang-2.14-1` | `9022a8338` (pin of PyTorch 2.14) |
+| PyTorch | https://github.com/dvrogozh/pytorch | `clang-2.14-with-r-option` | `clang-2.14-1`, which is `release/2.14` at `8e712d00397` with clang support |
+| torch-xpu-ops | https://github.com/dvrogozh/torch-xpu-ops | `clang-2.14-with-r-option` | `clang-2.14-1`, which is `9022a8338` (pin of PyTorch 2.14) with clang support |
 | LLVM | https://github.com/llvm/llvm-project | `main` | tested at `fef0f6b1288c`, no local patches |
 
 The `-1` suffix in branch names is a step number. Step branches might exist only locally; the final branch to be pushed is `clang-2.14`.
@@ -70,7 +71,7 @@ source $VENV/bin/activate
 
 git clone https://github.com/llvm/llvm-project.git $LLVM_SRC
 
-git clone -b clang-2.14-1 https://github.com/dvrogozh/pytorch.git $PYTORCH_SRC
+git clone -b clang-2.14-with-r-option https://github.com/dvrogozh/pytorch.git $PYTORCH_SRC
 cd $PYTORCH_SRC
 git submodule update --init --recursive
 pip install cmake ninja -r requirements.txt
@@ -150,6 +151,8 @@ For Release build replace `DEBUG=1 CMAKE_BUILD_TYPE=Debug` with `CMAKE_BUILD_TYP
 Remove the `build` directory after switching to a different SYCL compiler.
 
 ## How SYCL kernels are built
+
+This describes the main branch, `clang-2.14-1`. This branch builds with `-fgpu-rdc` and `-r` by default, see [the experiment](#10-experiment-device-link-with--r).
 
 1. Each source file with kernels is compiled by `clang++ -fsycl -fno-gpu-rdc -c`. Device code is linked and finalized to SPIR-V right there and is embedded in the object file (`.sycl_fatbin` section).
 2. Object files are linked by the host compiler (`g++`) as usual. Debug build makes a separate library for each source file with kernels, Release build puts all kernels in `libtorch_xpu.so`.
@@ -237,6 +240,83 @@ To rebase on a new PyTorch release:
 2. Rebase the PyTorch branch and set `third_party/xpu.txt` to the name of the new torch-xpu-ops branch.
 3. Drop torch-xpu-ops commits which the release already has. These are cherry-picked from upstream: `Remove -fsycl-host-compiler, use pure icpx compilation (#2994)` and `build: expose USE_SYCLTLA as an option (#5175)`.
 
+# 10. Experiment: device link with -r
+
+Question: does PyTorch work if SYCL objects of each library are linked by `clang++ -fsycl -r`, both with `-fgpu-rdc` and `-fno-gpu-rdc`?
+
+Answer: yes, in both modes. With `-fgpu-rdc` the `-r` step is mandatory as long as the final link is done by `g++`. With `-fno-gpu-rdc` it works, but gives nothing. The recommendation for the main branch is to stay with `-fno-gpu-rdc` without `-r`.
+
+## Setup
+
+Two options are added to torch-xpu-ops, effective only with `XPU_SYCL_COMPILER=clang`. Set them on the build command line along with the others:
+
+| Option | Default in this branch | Meaning |
+|---|---|---|
+| `USE_SYCL_RDC` | 1 | `-fgpu-rdc` if 1, `-fno-gpu-rdc` if 0 |
+| `USE_SYCL_RELOCATABLE_LINK` | 1 | Link SYCL objects of each library with `clang++ -fsycl -f[no-]gpu-rdc -r` |
+
+`USE_SYCL_RDC=0 USE_SYCL_RELOCATABLE_LINK=0` is the same as the main branch.
+
+The `-r` step takes the place of `-fsycl-link` of DPC++ in `SYCL_LINK_DEVICE_OBJECTS` (`cmake/Modules/FindSYCL.cmake`). There is one difference: the output of `-r` has host code of all the input objects as well, so it replaces them in the final link rather than being added to them. The final link is still done by `g++`.
+
+Tested on 2026-12-28 with LLVM `fef0f6b1288c` on Intel Data Center GPU Max 1550, 96 CPU cores, with 25 source files with kernels. Debug build makes a library from each of them, so `-r` gets one object at a time. Release build is more representative: `-r` merges all 25 objects to one, which goes to the `libtorch_xpu_ops.a` static library and then to `libtorch_xpu.so`.
+
+## Results
+
+Python checks are import, tensor creation, copy, `view`, `abs` with 8 data types, conversion to 10 data types and stream synchronization.
+
+| Build | Flags | Builds | Python checks | C++ test programs |
+|---|---|---|---|---|
+| Release | `-fgpu-rdc -r` | yes | 24 of 24 | 7 of 11 |
+| Release | `-fno-gpu-rdc -r` | yes | 24 of 24 | 7 of 11 |
+| Release | `-fgpu-rdc` | yes | **6 of 24** | 7 of 11 |
+| Release | `-fno-gpu-rdc` (main branch) | yes | 24 of 24 | 7 of 11 |
+| Debug | `-fgpu-rdc -r` | yes | 24 of 24 | 7 of 11 |
+| Debug | `-fno-gpu-rdc -r` | yes | 24 of 24 | 7 of 11 |
+| Debug | `-fgpu-rdc` | yes | **6 of 24** | 7 of 11 |
+| Debug | `-fno-gpu-rdc` (main branch) | yes | 24 of 24 | 7 of 11 |
+
+C++ tests fail for the reasons listed in [Verify](#5-verify), the same in all the modes. They do not depend on kernels.
+
+`-fgpu-rdc` without `-r` fails silently at build time and throws on the first use of any kernel: `No registered device image provides kernel ...`. `g++` drops unlinked device code from the output.
+
+Cost in Release build, single run:
+
+| Flags | `-r` step | From the first kernel compiled to the last one linked | Device images | First `abs` | First conversion |
+|---|---|---|---|---|---|
+| `-fgpu-rdc -r` | 18 s | 68 s | 31.5 MB | 7.1 s | 27.4 s |
+| `-fno-gpu-rdc -r` | 3 s | 56 s | 31.0 MB | 7.1 s | 27.5 s |
+| `-fno-gpu-rdc` (main branch) | - | 52 s | 31.0 MB | 7.1 s | 27.4 s |
+
+* First use is the JIT time without the persistent cache of the driver, median of 5 runs. It does not depend on the mode since by default device code is split to a module per source file even after it was linked together. It is long because all kernels of a source file are compiled on the first use of any of them.
+* With `-fgpu-rdc -r` device code of the whole library is finalized in one step. It has to be repeated after a change in any of the files.
+
+## Device functions shared between source files
+
+This is the only thing which `-r` makes possible. PyTorch does not use it, so it was checked on a small test: a kernel in one file calls a `[[clang::sycl_external]]` function defined in another, with the objects put to a static library and linked by `g++`.
+
+| Flags | Kernels in self-contained files | Kernel calls a function from another file |
+|---|---|---|
+| `-fgpu-rdc -r` | works | works |
+| `-fno-gpu-rdc -r` | works | fails: `ZE_RESULT_ERROR_MODULE_LINK_FAILURE` |
+| `-fgpu-rdc` | fails: kernel is not found | fails: kernel is not found |
+| `-fno-gpu-rdc` | works | fails: `ZE_RESULT_ERROR_MODULE_LINK_FAILURE` |
+
+## Ahead-of-time compilation
+
+Checked only on the same small test and only partially. `ocloc` 25.18.1 does not know GPU names used by clang (`xe-pvc`), so it was called through a wrapper which translates them.
+
+* `--offload-arch=xe-pvc` and `--offload-arch=xe-pvc,xe-bmg-g21` build in all the modes.
+* `-r` does not reduce the number of `ocloc` calls: it is one per source file and GPU. With `-fgpu-rdc` they move from the compilation of source files to the `-r` step.
+* The result does not run in any of the modes, including the one of the main branch: libsycl throws `Incompatible device image`. The reason was not investigated. It might be the old `ocloc` or the wrapper.
+
+## Not checked
+
+* Windows: LLVM does not support `-r` there.
+* Full set of PyTorch operators: most of them can't be built with upstream clang yet.
+* `--module-split-mode` other than the default.
+* Builds with `icpx`: its code path should be the same as before, but it was not built.
+
 # Appendix A. Key LLVM PRs
 
 SYCL-related changes merged between LLVM `35854f82e5ce` (2026-08-08), where this work started, and `fef0f6b1288c` (2026-12-28), which is the tested commit and includes all of the merged PRs below. This is a selection of what matters for PyTorch, not a full list.
@@ -270,7 +350,7 @@ Not strictly required, but useful to know about.
 | [#228099](https://github.com/llvm/llvm-project/pull/228099) | [libsycl] Take MDataCollectionMutex in getDeviceKernelInfo() | 2026-10-05 | Fixes a race of kernel launch with loading of libraries with kernels |
 | [#218528](https://github.com/llvm/llvm-project/pull/218528) | [Driver][SYCL] Link libclang_rt.builtins.bc for spirv64 at compile time via getDeviceLibs | 2026-10-24 | Compiler runtime functions in kernels. Skipped if the library is not there ([#236556](https://github.com/llvm/llvm-project/pull/236556)), which is the case for the LLVM configuration in this document |
 | [#235817](https://github.com/llvm/llvm-project/pull/235817) | [Offload][L0] Swap Level Zero NAME/PRODUCT_NAME | 2026-10-29 | Device name is reported as marketing name, as with DPC++ |
-| [#242098](https://github.com/llvm/llvm-project/pull/242098) | [clang-linker-wrapper][SYCL] Support relocatable linking | 2026-11-14 | `clang++ -fsycl -r`. Not used, see [How SYCL kernels are built](#how-sycl-kernels-are-built) |
+| [#242098](https://github.com/llvm/llvm-project/pull/242098) | [clang-linker-wrapper][SYCL] Support relocatable linking | 2026-11-14 | `clang++ -fsycl -r`. Used only in [the experiment](#10-experiment-device-link-with--r) |
 | [#208958](https://github.com/llvm/llvm-project/pull/208958) | [Clang][SYCL] Call sycl_kernel_launch with a kernel info type rather than a kernel name type. | 2026-11-30 | Changes the interface between clang and libsycl: always build both from the same commit |
 | [#250686](https://github.com/llvm/llvm-project/pull/250686) | [SYCL] Allow declaration of Dynamic Local Memory | 2026-12-14 | Building block for `local_accessor` |
 

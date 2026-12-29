@@ -79,6 +79,27 @@ if("${XPU_SYCL_COMPILER}" MATCHES "dpclang")
       endforeach()
     endif()
   endif()
+elseif("${XPU_SYCL_COMPILER}" STREQUAL "clang")
+  # Upstream LLVM clang with libsycl.
+  find_program(SYCL_COMPILER clang++)
+  # libsycl has no DPC++ version. Report the oldest one PyTorch distinguishes to
+  # stay away from the code paths which need newer DPC++ extensions.
+  set(SYCL_COMPILER_VERSION 20260000)
+  find_package(LLVM REQUIRED CONFIG)
+  find_path(LIBSYCL_INCLUDE_DIR
+    NAMES sycl/sycl.hpp
+    HINTS ${LLVM_INCLUDE_DIRS}
+    NO_DEFAULT_PATH
+  )
+  # The overlay has to precede libsycl headers, see the comment in the overlay.
+  set(SYCL_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/c10/xpu/libsycl_compat ${LIBSYCL_INCLUDE_DIR})
+  find_library(SYCL_LIBRARY
+    NAMES LLVMSYCL
+    HINTS ${LLVM_LIBRARY_DIRS}
+    PATH_SUFFIXES ${LLVM_TARGET_TRIPLE}
+    NO_DEFAULT_PATH
+  )
+  cmake_path(GET SYCL_LIBRARY PARENT_PATH SYCL_LIBRARY_DIR)
 elseif("${XPU_SYCL_COMPILER}" MATCHES "icx")
   set(SYCL_ROOT "")
   if(DEFINED ENV{SYCL_ROOT})

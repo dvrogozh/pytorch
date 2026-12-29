@@ -1,0 +1,46 @@
+# Operators registered for XPU when PyTorch is built with BUILD_EAGER_MODE=OFF.
+#
+# One native_functions.yaml operator name (with overload) per line. Only the XPU
+# dispatch key is kept: sparse and nested tensor kernels are always dropped.
+# Kernel sources have to be listed in src/ATen/CMakeLists.txt of torch-xpu-ops.
+_local_scalar_dense
+_reshape_alias
+abs.out
+add.out
+argmax.out
+argmin.out
+as_strided
+bitwise_and.Tensor_out
+cat.out
+ceil.out
+div.out
+empty.memory_format
+empty_strided
+eq.Tensor_out
+fill_.Scalar
+fill_.Tensor
+gt.Scalar_out
+index.Tensor_out
+index_add.out
+isnan
+lt.Scalar_out
+masked_fill_.Scalar
+masked_fill_.Tensor
+masked_select
+max
+mean.out
+min
+mul.out
+ne.Scalar_out
+ne.Tensor_out
+neg.out
+nonzero
+resize_
+set_.source_Storage_storage_offset
+set_.source_Tensor
+sgn.out
+sub.out
+sum.IntList_out
+view
+view_as_real
+zero_

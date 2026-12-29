@@ -140,6 +140,20 @@ class LineLoader(YamlLoader):
         return mapping
 
 
+XPU_KEYS = {
+    DispatchKey.XPU,
+    DispatchKey.SparseXPU,
+    DispatchKey.SparseCsrXPU,
+    DispatchKey.NestedTensorXPU,
+}
+
+
+def parse_xpu_op_allowlist(path: str) -> set[str]:
+    with open(path) as f:
+        lines = (line.split("#", 1)[0].strip() for line in f)
+        return {line for line in lines if line}
+
+
 # Parse native_functions.yaml into a sequence of NativeFunctions and Backend Indices.
 ParsedYaml = namedtuple("ParsedYaml", ["native_functions", "backend_indices"])
 
@@ -173,6 +187,7 @@ def parse_native_yaml_struct(
     ignore_keys: set[DispatchKey] | None = None,
     path: str = "<stdin>",
     skip_native_fns_gen: bool = False,
+    xpu_op_allowlist: set[str] | None = None,
 ) -> ParsedYaml:
     if not isinstance(es, list):
         raise AssertionError(f"Expected 'es' to be a list, but got {type(es)}")
@@ -188,7 +203,14 @@ def parse_native_yaml_struct(
         if funcs is None:
             raise AssertionError(f"Missed 'func' in {e}")
         with context(lambda: f"in {loc}:\n  {funcs}"):
-            func, m = NativeFunction.from_yaml(e, loc, valid_tags, ignore_keys)
+            op_ignore_keys = ignore_keys
+            if xpu_op_allowlist is not None:
+                op_name = funcs.split("(", 1)[0]
+                dropped_keys = XPU_KEYS - (
+                    {DispatchKey.XPU} if op_name in xpu_op_allowlist else set()
+                )
+                op_ignore_keys = (ignore_keys or set()) | dropped_keys
+            func, m = NativeFunction.from_yaml(e, loc, valid_tags, op_ignore_keys)
             rs.append(func)
             BackendIndex.grow_index(bs, m)
     error_check_native_functions(rs)
@@ -257,6 +279,7 @@ def parse_native_yaml(
     *,
     skip_native_fns_gen: bool = False,
     loaded_yaml: object | None = None,
+    xpu_op_allowlist: set[str] | None = None,
 ) -> ParsedYaml:
     global _GLOBAL_PARSE_NATIVE_YAML_CACHE
     if path not in _GLOBAL_PARSE_NATIVE_YAML_CACHE:
@@ -275,6 +298,7 @@ def parse_native_yaml(
             ignore_keys,
             path=path,
             skip_native_fns_gen=skip_native_fns_gen,
+            xpu_op_allowlist=xpu_op_allowlist,
         )
 
     return _GLOBAL_PARSE_NATIVE_YAML_CACHE[path]
@@ -2254,6 +2278,7 @@ def gen_source_files(
     update_aoti_c_shim: bool,
     aoti_backends: set[DispatchKey | None],
     extend_aoti_c_shim: bool,
+    partial_backends: Sequence[DispatchKey] = (),
 ) -> None:
     extra_cuda_headers = """\
 #include <c10/cuda/CUDAGuard.h>
@@ -2441,6 +2466,7 @@ def gen_source_files(
         extra_cuda_headers=extra_cuda_headers,
         update_aoti_c_shim=update_aoti_c_shim,
         extend_aoti_c_shim=extend_aoti_c_shim,
+        partial_backends=partial_backends,
     )
 
     # BackendSelect is generated specially
@@ -2807,6 +2833,11 @@ def main() -> None:
         help="Generate XPU registration code when set",
     )
     parser.add_argument(
+        "--xpu-op-allowlist",
+        help="path to a file with the operators (one name with overload per line) "
+        "to register for XPU; all in-tree XPU operators are registered if not set",
+    )
+    parser.add_argument(
         "--mtia",
         action="store_true",
         help="Generate MTIA registration code when set",
@@ -2927,12 +2958,6 @@ def main() -> None:
         ignore_keys.update(MPS_KEYS)
         dispatch_keys[:] = [k for k in dispatch_keys if k not in MPS_KEYS]
 
-    XPU_KEYS = {
-        DispatchKey.XPU,
-        DispatchKey.SparseXPU,
-        DispatchKey.SparseCsrXPU,
-        DispatchKey.NestedTensorXPU,
-    }
     if options.xpu or options.update_aoti_c_shim:
         functions_keys.add(DispatchKey.XPU)
         aoti_backends.add(DispatchKey.XPU)
@@ -2953,7 +2978,21 @@ def main() -> None:
             if is_generic_dispatch_key(k) or str(k) in options.backend_whitelist
         ]
 
-    parsed_yaml = parse_native_yaml(native_yaml_path, tags_yaml_path, ignore_keys)
+    xpu_op_allowlist = None
+    if options.xpu_op_allowlist:
+        xpu_op_allowlist = parse_xpu_op_allowlist(options.xpu_op_allowlist)
+    parsed_yaml = parse_native_yaml(
+        native_yaml_path,
+        tags_yaml_path,
+        ignore_keys,
+        xpu_op_allowlist=xpu_op_allowlist,
+    )
+    if xpu_op_allowlist:
+        xpu_ops = {str(op) for op in parsed_yaml.backend_indices[DispatchKey.XPU].index}
+        if unknown := xpu_op_allowlist - xpu_ops:
+            raise RuntimeError(
+                f"{options.xpu_op_allowlist}: no XPU dispatch for {sorted(unknown)}"
+            )
     valid_tags = _GLOBAL_PARSE_TAGS_YAML_CACHE[tags_yaml_path]
     native_functions, backend_indices = (
         parsed_yaml.native_functions,
@@ -3047,6 +3086,7 @@ def main() -> None:
             update_aoti_c_shim=options.update_aoti_c_shim,
             aoti_backends=aoti_backends,
             extend_aoti_c_shim=options.extend_aoti_c_shim,
+            partial_backends=[DispatchKey.XPU] if xpu_op_allowlist else [],
         )
 
     if "headers" in options.generate:

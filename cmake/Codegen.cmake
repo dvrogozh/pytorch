@@ -166,6 +166,10 @@ if(INTERN_BUILD_ATEN_OPS)
   set(GEN_XPU_FLAG)
   if(USE_XPU)
     set(GEN_XPU_FLAG --xpu)
+    if(NOT BUILD_EAGER_MODE)
+      set(XPU_OP_ALLOWLIST ${CMAKE_CURRENT_LIST_DIR}/xpu_op_allowlist.txt)
+      list(APPEND GEN_XPU_FLAG --xpu-op-allowlist ${XPU_OP_ALLOWLIST})
+    endif()
   endif()
 
   set(GEN_MTIA_FLAG)
@@ -332,6 +336,7 @@ if(INTERN_BUILD_ATEN_OPS)
       DEPENDS ${all_python} ${${gen_type}_templates}
         ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/native/native_functions.yaml
         ${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/native/tags.yaml
+        ${XPU_OP_ALLOWLIST}
       WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..
     )
   endforeach()

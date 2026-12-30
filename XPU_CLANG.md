@@ -2,6 +2,8 @@
 
 Goal: build the PyTorch XPU backend with upstream LLVM clang and its SYCL runtime (libsycl) instead of the Intel DPC++ compiler (`icpx`). SYCL support in LLVM is not complete, so PyTorch features which LLVM does not support yet are cut off, and are returned as LLVM matures.
 
+SYCL features which libsycl does not have yet are added by a compatibility header, called overlay header in this document: [c10/xpu/libsycl_compat/sycl/sycl.hpp](c10/xpu/libsycl_compat/sycl/sycl.hpp). See [How unsupported features are cut off](#7-how-unsupported-features-are-cut-off).
+
 A summary of results for presentations is in [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md).
 
 Contents:
@@ -319,7 +321,7 @@ Reasons of failures:
 
 To keep rebases cheap, prefer these mechanisms in the order given over editing upstream code:
 
-1. **Overlay header** `c10/xpu/libsycl_compat/sycl/sycl.hpp`. It is found before `sycl/sycl.hpp` of LLVM, includes it, defines `PYTORCH_LIBSYCL_COMPAT` and adds missing SYCL declarations. Math functions are implemented with SPIR-V OpenCL builtins (`__spirv_ocl_*`). Local memory is an array of a fixed size, see [Known limitations](#8-known-limitations). Host APIs which can't be implemented throw an exception.
+1. **Overlay header** [c10/xpu/libsycl_compat/sycl/sycl.hpp](c10/xpu/libsycl_compat/sycl/sycl.hpp). It is found before `sycl/sycl.hpp` of LLVM, includes it, defines `PYTORCH_LIBSYCL_COMPAT` and adds missing SYCL declarations. Math functions are implemented with SPIR-V OpenCL builtins (`__spirv_ocl_*`). Local memory is an array of a fixed size, see [Known limitations](#8-known-limitations). Host APIs which can't be implemented throw an exception.
 2. **Operator allowlist** `cmake/xpu_op_allowlist.txt`. It lists operators registered for XPU with `BUILD_EAGER_MODE=OFF`; `native_functions.yaml` is not modified. Kernel sources which clang can't build are excluded in `src/ATen/CMakeLists.txt` of torch-xpu-ops.
 3. **Guards in place** for everything else: with the DPC++ feature macro (`SYCL_EXT_*`) if DPC++ defines one, or with `PYTORCH_LIBSYCL_COMPAT` otherwise. Check that the macro really exists in DPC++, or the feature gets silently disabled for `icpx` as well.
 

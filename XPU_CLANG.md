@@ -2,6 +2,8 @@
 
 Goal: build the PyTorch XPU backend with upstream LLVM clang and its SYCL runtime (libsycl) instead of the Intel DPC++ compiler (`icpx`). SYCL support in LLVM is not complete, so PyTorch features which LLVM does not support yet are cut off, and are returned as LLVM matures.
 
+A summary of results for presentations is in [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md).
+
 Contents:
 
 1. [Current state](#1-current-state)

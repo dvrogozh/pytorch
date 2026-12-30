@@ -299,6 +299,7 @@ Mind when reading these numbers:
 * The number of tests which can run is an estimate. Reasons of skipped tests were sorted into missing in our build, or not applicable to XPU: tests only for CPU or CUDA, data types without gradients, tests which are marked in PyTorch as not working on XPU.
 * Only tests with XPU or XCCL in the name are counted. Up to 17700 other tests in files which mention XPU may use GPU too, 8200 of them for Inductor and 1300 for distributed.
 * Some tests are not counted since their files can't be loaded without packages such as Triton.
+* The numbers can be updated with `XPU_CLANG/tools/run_pytorch_tests.py --all`, see [PyTorch test suite](../XPU_CLANG.md#pytorch-test-suite).
 * All tests were executed with the Debug build. There were no crashes or hangs, but 39 gradient tests of complex128 needed more than 2 minutes each.
 
 ## Main test files
@@ -362,7 +363,7 @@ At most 563 of the passed tests in these files (2%), selected by name, are for F
 
 | Tests | Result |
 |---|---|
-| Own tests, `XPU_CLANG/tests` | 1209 of 1209 pass |
+| Own tests, `XPU_CLANG/tests` | 1224 of 1224 pass |
 | C++ tests of c10 and ATen for XPU | 32 pass, 4 fail: 3 because of `get_pointer_type`, 1 because of profiling of events |
 | Device images compiled with `ocloc` | 24274 compile, 565 of them use complex functions which do not exist |
 

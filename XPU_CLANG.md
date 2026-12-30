@@ -227,6 +227,7 @@ All tests have to pass. Pass names of files to run only some of them, `-j` to ch
 | `test_print.py` | `repr` of tensors is the same as on CPU |
 | `test_autograd.py` | gradients of simple functions and a small training loop |
 | `test_sycl.py` | builds and runs programs from the `sycl` folder, which test the overlay header without PyTorch |
+| `test_not_usable.py` | operators of the allowlist which can not work yet, see [Known limitations](#8-known-limitations). A failure means that one of them works now: update the numbers of operators |
 
 These cover basic operators and problems which were found on the way. The rest of the operators is covered by the [PyTorch test suite](#pytorch-test-suite).
 
@@ -235,18 +236,28 @@ These cover basic operators and problems which were found on the way. The rest o
 `XPU_CLANG/tools` has scripts which help to find problems early:
 
 * `check_kernels.py` compiles device code of the built kernels with `ocloc`, so problems of the GPU driver are found without running each kernel. It also reports functions which kernels call but nobody provides. Takes names of kernel source files, or checks everything in about 2 minutes on 96 cores. At the moment 565 of 24274 device images fail, all because of [complex math functions](#8-known-limitations).
-* `run_pytorch_tests.py` runs test files of PyTorch in parallel, continues after crashes and groups failures by reason.
+* `run_pytorch_tests.py` runs test files of PyTorch in parallel, continues after crashes, groups failures by reason and counts how many of the tests which can run were executed and passed.
 * `watch_build.sh` watches a build which runs in background and reports stalls, too long compilation, errors and low memory.
 
 ## PyTorch test suite
 
-Use the runner to run test files from `$PYTORCH_SRC/test` for XPU. It stores results of each test in the output folder:
+Use the runner to run test files from `$PYTORCH_SRC/test` for XPU. It stores results of each test in the output folder while it runs, so they are not lost if it is interrupted:
 
 ```
 python $PYTORCH_SRC/XPU_CLANG/tools/run_pytorch_tests.py -o /tmp/results test_reductions.py test_ops.py
 ```
 
-Option `-k` selects tests by name. To debug a single test run it directly:
+Option `-k` selects tests by name. To run everything, which takes more than an hour:
+
+```
+python $PYTORCH_SRC/XPU_CLANG/tools/run_pytorch_tests.py -o /tmp/results --all -t 1500
+```
+
+This searches all test files for tests with XPU or XCCL in the name: 113 files have them in PyTorch 2.14. Files which can not be loaded, usually because of a missing package, are listed in the output. The long time limit is for 39 gradient tests of complex128, which take from 2 to 20 minutes each.
+
+At the end it prints a summary by folder, use `--summary` to print it again for existing results. Tests which can run are executed tests and those which are skipped only because something is missing, such as Triton or XCCL. Skipped tests are sorted by the text of the reason, see `MISSING` and `NOT_APPLICABLE` in the script: check these after a rebase and when new packages are installed. Tests skipped for flash attention are counted separately. 30240 of these 70581 would be skipped anyway since a causal mask needs the same length of query and key, so about 40300 can run.
+
+To debug a single test run it directly:
 
 ```
 cd $PYTORCH_SRC/test
@@ -277,7 +288,7 @@ Results of the Debug build. Most of the skipped tests are marked in PyTorch as n
 | `test_transformers.py` | 70756 | 8 | 167 | 70581 |
 | `test_ops_fwd_gradients.py` | 3216 | 1393 | 410 | 1413 |
 | `test_ops_gradients.py` | 5430 | 1573 | 456 | 3401 |
-| Other 93 files: Inductor, `test/xpu`, distributed, Dynamo | 10122 | 369 | 2674 | 7079 |
+| Other 93 files: Inductor, `test/xpu`, distributed, Dynamo, found with `--all` | 10122 | 369 | 2674 | 7079 |
 | Total | 140349 | 29267 | 5586 | 105496 |
 
 These are all tests with XPU or XCCL in the name. 40971 of them can run on XPU, not counting flash attention: the rest is skipped with any build. 35157 were executed, 5814 need Triton, XCCL or other missing packages. See [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md) for details.
@@ -302,7 +313,7 @@ Reasons of failures:
 | Less accurate results | 7 |
 | Local memory over 64 KB | 3 |
 
-"Other" are mostly environment issues, `repeat_interleave`, and event profiling. Failures of `test_xpu.py` which are caused by missing features of libsycl are included in the table. The first run after a build is slower since kernels are not in the cache of the GPU driver yet; the files listed by name took about 40 minutes, without gradient tests of complex128, which take 15 more. Run `test_xpu_expandable_segments.py` directly: the runner imports files, so the setting which this file tests is not enabled. 39 gradient tests of complex128 need more than 2 minutes, use a larger `-t` for them.
+"Other" are mostly environment issues, `repeat_interleave`, and event profiling. Failures of `test_xpu.py` which are caused by missing features of libsycl are included in the table. The first run after a build is slower since kernels are not in the cache of the GPU driver yet; the files listed by name took about 40 minutes, without gradient tests of complex128, which take 15 more. These results were collected in several runs, not with a single `--all`. Reasons were assigned by the text of errors, the runner prints them for each file.
 
 # 7. How unsupported features are cut off
 

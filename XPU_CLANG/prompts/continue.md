@@ -22,8 +22,9 @@ Done means:
 - softmax and log_softmax tests of test/test_ops.py and test/test_modules.py pass
 - XPU_CLANG/tests/run.py passes, and check_kernels.py has no new failures
 - C++ tests have no failures except for the known ones from "Verify"
-- numbers in "PyTorch test suite" and limitations in XPU_CLANG.md are updated, and
-  the step is added to the log in HANDOFF.md
+- XPU_CLANG.md and XPU_CLANG/SUMMARY.md are both updated and agree with each other:
+  numbers of operators and tests, limitations, issues and next steps
+- the step is added to the log in HANDOFF.md
 
 Commit in small new commits, do not amend existing ones and do not push. Show me a
 short plan before you change code, and stop for my review at the end.

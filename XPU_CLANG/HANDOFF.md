@@ -8,6 +8,7 @@ Notes for an AI agent or an engineer who continues this work. [XPU_CLANG.md](../
 * The published branch is `clang-2.14`, with the same name in PyTorch and torch-xpu-ops. Since step 3 the work goes directly in the local `clang-2.14`. Steps 1 and 2 were done in branches `clang-2.14-1` and `clang-2.14-2`, which stay as local backups and are not changed anymore.
 * Commits of `clang-2.14` which are pushed already are not amended, squashed or reordered. New work is added on top of them as new commits. How to arrange the new commits before they are published is decided by the owner of the branches each time: ask, do not assume that it is the same as before.
 * Pushing is done by the owner of the branches.
+* XPU_CLANG.md and SUMMARY.md are kept in sync with new work and with each other. Work is not complete until both are updated: numbers of operators and tests, limitations, issues, LLVM version and next steps. Search both for old numbers, the same number is often in several places.
 * Fixes which can go upstream are separate commits: `__assert_fail` in `Macros.h`, the reduction tail in `Reduce.h` of torch-xpu-ops.
 * Fixes from `main` of torch-xpu-ops are not cherry-picked unless they are needed to build. This was decided for `Reduce.h` (#6187, #6247).
 * Build PyTorch only with the `pip install` command from XPU_CLANG.md, never with `ninja` or `cmake`.
@@ -66,7 +67,7 @@ Useful to know:
 
 **Goal.** Run the PyTorch test suite, with only one or two line additions to the overlay header. What needs more was left for later.
 
-**Operators.** All 149 kernel files which were not built before were compiled one by one. 103 compiled as is, 33 more after small additions to the overlay header, 13 can't be built. So filters in torch-xpu-ops now list what is excluded instead of what is included, and the allowlist has 713 operators. 697 of them run on GPU, the other 16 (FFT, dense linear algebra, `dot`) run on CPU without oneMKL.
+**Operators.** All 149 kernel files which were not built before were compiled one by one. 103 compiled as is, 33 more after small additions to the overlay header, 13 can't be built. So filters in torch-xpu-ops now list what is excluded instead of what is included, and the allowlist has 713 operators. 682 of them run on GPU, 16 (FFT, dense linear algebra, `dot`) run on CPU without oneMKL, and 15 are registered but not usable since they depend on sparse, nested or quantized tensors or on `bmm`. An operator in the allowlist is not proof that it works: call it.
 
 **`OpIAddCarry` again.** 321 device images of these kernels had it, found by `check_kernels.py`. Sources were random generators (carry of the Philox counter) and loops which LLVM rewrites. `clang-sycl-linker` does not accept `-mllvm`, so the sources were changed. The new Philox counter was compared with the old one on 10 million values.
 
@@ -79,6 +80,10 @@ Useful to know:
 The operator has one more bug which was left as is: duplicates in different rows of 2D indices are not removed, and two work-groups scale the same row. It fails in about 80% of new processes in the first few calls, but almost never later. It looked like a wrong barrier at first, so repeat suspicious kernels in new processes.
 
 **Known differences from CPU.** `div` with `rounding_mode="trunc"` because of float32 division, `digamma` next to its poles, `airy_ai` for large negative inputs, where the CPU result is not exact as well.
+
+**Ahead-of-time compilation.** clang accepts only names such as `xe-pvc` and passes them to `ocloc` as is, but `ocloc` of the tested driver (25.18) knows only `pvc`. With a wrapper which translates the name the build works, but the program fails with `Incompatible device image`: libsycl loads only SPIR-V images (`checkDeviceImageValidity` in `program_manager.cpp`). `clang-sycl-linker` and the Level Zero plugin of liboffload have what is needed for native images. LLVM was not patched.
+
+**All tests of PyTorch for XPU** were run at the end of the step: about 41000 can run, see [SUMMARY.md](SUMMARY.md#8-tests). `run_pytorch_tests.py -k` is case-sensitive, so `-k xpu` misses classes such as `TestXpu`. It writes results only at the end: split long runs.
 
 ## What is next
 

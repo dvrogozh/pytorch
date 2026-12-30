@@ -5,12 +5,12 @@ Status as of 2026-12-29. This is a source for a presentation: each section is on
 # Key messages
 
 * PyTorch XPU backend builds and runs with upstream LLVM clang and libsycl, without the Intel DPC++ compiler and **without local patches in LLVM**.
-* **697 of 782** XPU operators (89%) run on GPU. The main gaps are matrix multiplication, convolution, softmax and normalization, so real models such as transformers and CNNs do not run yet.
+* **682 of 782** XPU operators (87%) run on GPU. The main gaps are matrix multiplication, convolution, softmax and normalization, so real models such as transformers and CNNs do not run yet.
 * **29267 official PyTorch tests pass**, 71% of about 41000 which can run on XPU. 86% were executed, 5586 fail, no crashes or hangs. Flash attention is not included. Almost all of the failures come from known missing features, 7 from differences in accuracy.
 * It works due to an **800-line compatibility header** which fills gaps of libsycl. The goal is to shrink it to zero as libsycl matures.
 * The biggest single blocker is oneDNN, the biggest gaps in libsycl are group functions, `local_accessor` and math functions.
 
-*Chart*: three large numbers: 697 / 782 operators on GPU, 29267 / 40971 tests pass, 0 LLVM patches.
+*Chart*: three large numbers: 682 / 782 operators on GPU, 29267 / 40971 tests pass, 0 LLVM patches.
 
 # 1. Engineering details
 
@@ -40,7 +40,7 @@ Size of the changes against the releases:
 
 | Repository | Files | Lines added | Lines removed | Comment |
 |---|---|---|---|---|
-| PyTorch | 46 | 3702 | 42 | Mostly new files: overlay header (800 lines), operator allowlist (718), own tests, tools and documents |
+| PyTorch | 25 | 1760 | 42 | Of these, the overlay header has 800 lines and the operator allowlist 718. Own tests, tools and documents in `XPU_CLANG` are not counted |
 | torch-xpu-ops | 19 | 155 | 85 | Includes 3 cherry-picks from upstream |
 
 # 2. Focus of the work
@@ -51,7 +51,7 @@ Steps:
 
 1. Print a tensor.
 2. Creation of tensors, reductions, simple autograd: 41 operators together with step 1.
-3. All operators which can be built, 697 on GPU, and the official PyTorch test suite.
+3. All operators which can be built, 682 on GPU, and the official PyTorch test suite.
 
 Principles:
 
@@ -67,12 +67,12 @@ Disabled PyTorch features:
 | oneMKL: FFT, dense linear algebra, `dot` | Needs oneAPI. These operators run on CPU |
 | SYCL-TLA: flash attention | Needs DPC++ |
 | Kineto: profiler | Needs oneAPI |
-| Sparse and nested tensors | Out of scope for now |
+| Sparse, nested and quantized tensors | Out of scope for now |
 | XPUGraph (graph capture) | No `sycl_ext_oneapi_graph` |
 | Expandable segments, IPC, peer-to-peer access | No extensions for virtual memory, IPC, peer access |
 | Stream priorities | No `sycl_ext_oneapi_queue_priority` |
-| Kernels compiled by `torch.compile` (Inductor) | Not supported by the build, the static launcher is guarded out |
-| Ahead-of-time compilation | Fails at runtime, not investigated |
+| Kernels compiled by `torch.compile` (Inductor) | Triton is not installed and was not tried, the static launcher is guarded out |
+| Ahead-of-time compilation | libsycl loads only SPIR-V images, and device names of clang do not match `ocloc`, see issue 13 |
 
 # 3. What went well: libsycl features used by PyTorch
 
@@ -139,24 +139,25 @@ These work as they are, without the overlay header:
 |---|---|---|---|---|
 | 1 | LLVM and GPU driver | Kernels fail to link: `undefined reference to __spirv_IAddCarry` | LLVM turns checks such as `a + b < a` into `OpIAddCarry`, which the GPU driver does not support | Workarounds in 5 files, LLVM issue is not filed |
 | 2 | LLVM | Float functions such as `expf` are not found on device | clang keeps calls of libm because they set `errno`, and there is no libm for the device | Fixed with `-fno-math-errno` and 7 functions in the overlay header |
-| 3 | LLVM | Complex `exp`, `pow`, `sqrt` and others are not found on device | The same, but there are no builtins for complex types | **Open**, 286 tests fail |
+| 3 | LLVM | Complex `exp`, `pow`, `sqrt` and others are not found on device | The same, but there are no builtins for complex types | **Open**, 465 tests fail |
 | 4 | LLVM | Float32 division is not correctly rounded | clang has no option for precise division as DPC++ does | Open, small differences from CPU |
 | 5 | LLVM | First use of a kernel took minutes | All kernels of a source file are in one device image by default | Fixed with an option |
 | 6 | libsycl | Crash on a kernel with an empty range | Assert in liboffload, DPC++ ignores such kernels | Workaround |
 | 7 | liboffload | USM pointers captured by kernels did not work | Regression in [#224930](https://github.com/llvm/llvm-project/pull/224930) | Fixed upstream in [#229384](https://github.com/llvm/llvm-project/pull/229384) |
 | 8 | GPU driver | Crash while compiling `min` and `max` kernels | Kernels compiled with `-O0` | Workaround: `-O2` for device code in Debug build |
-| 9 | torch-xpu-ops | `index_reduce` gives wrong results for more than 16 indices | Values are summed in local memory for all types of reduction | Operator is disabled, also in `main` |
+| 9 | torch-xpu-ops | `index_reduce` gives wrong results for more than 16 indices | Values are summed in local memory for all types of reduction | Operator is disabled. `main` has the same bug |
 | 10 | torch-xpu-ops | `embedding_renorm_` did nothing | Local memory was never allocated | Fixed, `main` has other code |
-| 11 | torch-xpu-ops | `embedding_renorm_` may scale a row twice | Duplicates in 2D indices are not removed | **Open**, also in `main` |
+| 11 | torch-xpu-ops | `embedding_renorm_` may scale a row twice | Duplicates in 2D indices are not removed | **Open**. `main` has the same bug |
 | 12 | PyTorch | Debug build failed | Conflicting declaration of `__assert_fail` | Fixed |
+| 13 | LLVM | Ahead-of-time compilation does not work | clang passes `xe-pvc` to `ocloc`, which knows only `pvc` in the tested version. Besides that, libsycl rejects images other than SPIR-V | **Open** |
 
-Issues 9 and 11 were found with clang, but the reason is in the source code. They were not checked with DPC++.
+Issues 9, 10 and 11 were found with clang, but the reason is in the source code. They were not checked with DPC++.
 
 *Chart*: number of issues by component:
 
 | Component | Fixed or worked around | Open |
 |---|---|---|
-| LLVM: clang, libsycl, liboffload | 5 | 2 |
+| LLVM: clang, libsycl, liboffload | 5 | 3 |
 | GPU driver | 1 | 0 |
 | torch-xpu-ops | 2 | 1 |
 | PyTorch | 1 | 0 |
@@ -165,62 +166,65 @@ Issue 1 is counted for LLVM, disabling of an operator is counted as a workaround
 
 # 6. Operators
 
-782 operators have an XPU implementation in `native_functions.yaml`, without sparse and nested tensors.
+782 operators have an implementation for the `XPU` dispatch key in `native_functions.yaml`. Implementations for sparse, nested and quantized tensors on XPU (`SparseXPU`, `NestedTensorXPU`, `QuantizedXPU` and similar keys) are not counted, all of them are disabled.
 
 | | Operators | Share |
 |---|---|---|
-| Run on GPU | 697 | 89% |
+| Run on GPU | 682 | 87% |
 | Registered, but run on CPU: need oneMKL | 16 | 2% |
+| Registered, but not usable: depend on what is disabled | 15 | 2% |
 | Not enabled | 69 | 9% |
 
-*Chart*: donut of the table above: green, yellow, red. The middle group is not counted as enabled anywhere in this document.
+*Chart*: donut of the table above: green, yellow, orange, red. Only the first group is counted as running on GPU in this document.
 
-*Chart*: progress of operators on GPU: 41 after step 2, 697 after step 3.
+*Chart*: progress of operators on GPU: 41 after step 2, 682 after step 3.
 
 ## By area
 
-*Chart*: stacked horizontal bars: green for GPU, yellow for CPU, red for not enabled.
+*Chart*: stacked horizontal bars: green for GPU, yellow for CPU, orange for not usable, red for not enabled.
 
-| Area | On GPU | CPU fallback | Not enabled |
-|---|---|---|---|
-| Foreach and fused optimizers | 153 | 0 | 0 |
-| Math, comparison, bitwise | 121 | 0 | 0 |
-| Pooling, resize and padding | 80 | 0 | 0 |
-| Indexing, creation and copy | 76 | 0 | 2 |
-| Reductions, scans, sorting | 73 | 0 | 0 |
-| Activations | 48 | 0 | 0 |
-| Special functions | 44 | 0 | 0 |
-| Matrix multiplication and attention | 4 | 0 | 31 |
-| Softmax and normalization | 3 | 0 | 31 |
-| Random and dropout | 31 | 0 | 0 |
-| Losses | 30 | 0 | 0 |
-| FFT and linear algebra | 5 | 16 | 0 |
-| Sparse and nested tensors | 10 | 0 | 5 |
-| Quantization | 15 | 0 | 0 |
-| Recurrent networks | 4 | 0 | 0 |
-| **Total** | **697** | **16** | **69** |
+| Area | On GPU | CPU fallback | Not usable | Not enabled |
+|---|---|---|---|---|
+| Foreach and fused optimizers | 153 | 0 | 0 | 0 |
+| Math, comparison, bitwise | 121 | 0 | 0 | 0 |
+| Pooling, resize and padding | 80 | 0 | 0 | 0 |
+| Indexing, creation and copy | 76 | 0 | 0 | 2 |
+| Reductions, scans, sorting | 73 | 0 | 0 | 0 |
+| Activations | 48 | 0 | 0 | 0 |
+| Special functions | 44 | 0 | 0 | 0 |
+| Matrix multiplication and attention | 2 | 0 | 2 | 31 |
+| Softmax and normalization | 3 | 0 | 0 | 31 |
+| Random and dropout | 31 | 0 | 0 | 0 |
+| Losses | 30 | 0 | 0 | 0 |
+| FFT and linear algebra | 5 | 16 | 0 | 0 |
+| Sparse and nested tensors | 1 | 0 | 9 | 5 |
+| Quantization | 11 | 0 | 4 | 0 |
+| Recurrent networks | 4 | 0 | 0 | 0 |
+| **Total** | **682** | **16** | **15** | **69** |
 
-## Why 85 operators do not run on GPU
+## Why 100 operators do not run on GPU
 
 *Chart*: donut or bars, a color for each reason.
 
 | Reason | Operators |
 |---|---|
-| Matrix multiplication and attention: need oneDNN | 27 |
+| Matrix multiplication and attention: need oneDNN | 29 |
 | Batch normalization: missing group functions | 18 |
 | FFT (6), dense linear algebra (8), `dot` and `vdot`: need oneMKL, run on CPU | 16 |
 | Softmax: 3D `local_accessor`, group functions | 7 |
-| Sparse and nested tensors: out of scope | 5 |
+| Sparse and nested tensors: out of scope | 14 |
 | Layer and RMS normalization: 3D `local_accessor`, group functions | 4 |
+| Quantized tensors: out of scope, a tensor can be created, but not read | 4 |
 | Flash attention: needs SYCL-TLA and DPC++ | 2 |
 | int4 matrix multiplication: `bfloat16` class | 2 |
 | Weight normalization: does not compile, not investigated | 2 |
 | `repeat_interleave`: free function kernels | 1 |
 | `index_reduce`: bug in torch-xpu-ops | 1 |
-| **Total** | **85** |
+| **Total** | **100** |
 
 Mind when reading these numbers:
 
+* Not usable are `_to_sparse` and its variants (6), nested tensor helpers (3), `quantize_per_tensor` and `quantize_per_channel` (4), and memory efficient attention (2), which calls `bmm`. These were found by calling operators which have no complete kernel of their own.
 * On GPU means that the operator is registered and its kernels compile. Not each of them was confirmed by a test.
 * Operators count with their variants, for example `sum.out`. Areas were assigned by names.
 * Operators which run on CPU copy data there and back. They were found in the sources and confirmed by profiles of calls. `mode` has kernels, but uses CPU for some inputs, as it does with DPC++.
@@ -327,7 +331,7 @@ Mind when reading these numbers:
 
 Most of the skipped tests are marked in PyTorch as not working on XPU (20386 tests in `test_ops.py`), or need flash attention (70581 tests in `test_transformers.py`).
 
-At most 209 of the passed tests in these files (less than 1%), selected by name, are for FFT, `dot` and linear algebra. Most of them check code which runs on CPU, not kernels.
+At most 563 of the passed tests in these files (2%), selected by name, are for FFT, `dot` and linear algebra. Many of them check code which runs on CPU, not kernels.
 
 ## Why tests fail
 
@@ -346,8 +350,8 @@ At most 209 of the passed tests in these files (less than 1%), selected by name,
 | `index_reduce` is disabled | 68 | torch-xpu-ops |
 | No XCCL | 61 | Build configuration |
 | No graph extension | 43 | libsycl |
-| Sparse tensors are not enabled | 35 | Out of scope |
 | Other: environment, `repeat_interleave`, profiling of events | 45 | Mixed |
+| Sparse tensors are not enabled | 35 | Out of scope |
 | Less accurate results | 7 | LLVM |
 | Local memory over 64 KB | 3 | libsycl |
 | **Total** | **5586** | |
@@ -373,9 +377,11 @@ At most 209 of the passed tests in these files (less than 1%), selected by name,
 | 5 | Work with LLVM community on `local_accessor` (#245670), `half` (#238751), math functions, `atomic_ref`, group functions, `get_pointer_type` | Shrinks the overlay header |
 | 6 | Barriers without a wait on host, profiling of events, query of free memory | Performance and memory management |
 | 7 | Free function kernels in LLVM | Rebase on newer torch-xpu-ops |
-| 8 | Measure performance against DPC++, build in Release mode, investigate ahead-of-time compilation | |
-| 9 | FFT and linear algebra on GPU: oneMKL or another implementation | 16 operators which run on CPU now |
-| 10 | CI which builds PyTorch with LLVM `main` | Finds regressions early |
+| 8 | Measure performance against DPC++, build in Release mode | |
+| 9 | Ahead-of-time compilation: device names in clang, native images in libsycl | No compilation at the first use of a kernel |
+| 10 | Inductor: try Triton with this build | 968 failed and about 5400 not executed tests, `torch.compile` |
+| 11 | FFT and linear algebra on GPU: oneMKL or another implementation | 16 operators which run on CPU now |
+| 12 | CI which builds PyTorch with LLVM `main` | Finds regressions early |
 
 # 10. Open questions and what was not checked
 
@@ -383,7 +389,7 @@ At most 209 of the passed tests in these files (less than 1%), selected by name,
 * **No performance numbers.** Waits on host and JIT compilation are expected to be slower.
 * Only one type of GPU and only Linux were tried. Debug build only since most of the operators were enabled; Release was verified for printing of tensors.
 * The 64 KB limit of local memory and the ignored sub-group size may affect other GPUs or larger inputs.
-* Multi-device use, XCCL and Inductor with Triton were not tested.
+* Multi-device use, XCCL and Inductor with Triton were not tested. Sparse, nested and quantized tensors are disabled.
 * Builds with DPC++ from the same branches were not verified.
 
 Risks:

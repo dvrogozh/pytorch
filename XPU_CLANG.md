@@ -30,7 +30,7 @@ Update this section on each rebase or LLVM update.
 | torch-xpu-ops | https://github.com/dvrogozh/torch-xpu-ops | `clang-2.14` | `9022a8338` (pin of PyTorch 2.14) |
 | LLVM | https://github.com/llvm/llvm-project | `main` | tested at `fef0f6b1288c`, no local patches |
 
-Both repositories use the same branch name. Work on a next step is done in local branches with a step number, for example `clang-2.14-3`, see [XPU_CLANG/HANDOFF.md](XPU_CLANG/HANDOFF.md).
+Both repositories use the same branch name. Commits which are pushed already are not changed, new work is added on top of them, see [XPU_CLANG/HANDOFF.md](XPU_CLANG/HANDOFF.md).
 
 For LLVM changes this work depends on see [Appendix A](#appendix-a-key-llvm-prs).
 
@@ -144,8 +144,7 @@ BUILD_EAGER_MODE=OFF USE_XPU=1 USE_KINETO=0 USE_ONEMKL_XPU=0 USE_MKLDNN=0 USE_SY
   python -m pip install --no-build-isolation -v -e . 2>&1 | tee log.txt
 ```
 
-For Release build replace `DEBUG=1 CMAKE_BUILD_TYPE=Debug` with `CMAKE_BUILD_TYPE=Release`. Both modes are verified. They share the `build` directory, so switching between them rebuilds almost everything.
-
+For Release build replace `DEBUG=1 CMAKE_BUILD_TYPE=Debug` with `CMAKE_BUILD_TYPE=Release`. Release build was verified with the first operators, but not since most of them were enabled. They share the `build` directory, so switching between them rebuilds almost everything.
 
 * `XPU_SYCL_COMPILER=clang` selects upstream clang
 * `BUILD_EAGER_MODE=OFF` builds only the operators in `cmake/xpu_op_allowlist.txt`
@@ -294,16 +293,16 @@ Reasons of failures:
 | `test_dtypes`: some data types of an operator do not work for the reasons above | 160 |
 | No `sycl::get_pointer_type`, used by DLPack and COW tensors | 144 |
 | `test_xpu_expandable_segments.py`: mostly no `sycl_ext_oneapi_virtual_mem` | 80 |
-| `index_reduce` is disabled | 68 |
 | No query of free memory | 69 |
+| `index_reduce` is disabled | 68 |
 | No XCCL | 61 |
 | No `sycl_ext_oneapi_graph` | 43 |
+| Other | 45 |
 | Sparse tensors are not enabled | 35 |
 | Less accurate results | 7 |
 | Local memory over 64 KB | 3 |
-| Other | 45 |
 
-"Other" are mostly environment issues, `repeat_interleave`, and event profiling. Failures of `test_xpu.py` which are caused by missing features of libsycl are included in the table. The first run after a build is slower since kernels are not in the cache of the GPU driver yet; the first 20 files took about 40 minutes. Run `test_xpu_expandable_segments.py` directly: the runner imports files, so the setting which this file tests is not enabled. 39 gradient tests of complex128 need more than 2 minutes, use a larger `-t` for them.
+"Other" are mostly environment issues, `repeat_interleave`, and event profiling. Failures of `test_xpu.py` which are caused by missing features of libsycl are included in the table. The first run after a build is slower since kernels are not in the cache of the GPU driver yet; the files listed by name took about 40 minutes, without gradient tests of complex128, which take 15 more. Run `test_xpu_expandable_segments.py` directly: the runner imports files, so the setting which this file tests is not enabled. 39 gradient tests of complex128 need more than 2 minutes, use a larger `-t` for them.
 
 # 7. How unsupported features are cut off
 
@@ -328,6 +327,8 @@ Free function kernels are not supported by LLVM. Prefer releases and kernels whi
 * `softmax`, `log_softmax`, batch, layer, RMS and weight normalization, `repeat_interleave`, int4 `mm` are not built. They need group functions, multi-dimensional `local_accessor` and other features which the overlay header does not have, or free function kernels.
 * Matrix multiplication, convolution and most of attention need oneDNN, which is disabled.
 * 16 of the operators in the allowlist run on CPU since oneMKL is disabled: FFT, `dot`, `vdot`, and dense linear algebra such as `linalg_inv_ex` and `linalg_solve_triangular`.
+* Sparse, nested and quantized tensors are disabled. 15 operators in the allowlist are registered, but not usable because of this or since they need `bmm`: `_to_sparse` and its variants, nested tensor helpers, `quantize_per_tensor`, `quantize_per_channel` and `_scaled_dot_product_efficient_attention`.
+* Features which need DPC++ extensions throw an exception or are not built: XPUGraph, expandable segments, IPC, peer-to-peer access, stream priorities, query of free memory. Device lookup by pointer (`sycl::get_pointer_type`), used by DLPack and COW tensors, throws as well. libsycl reports that the device does not support profiling of events.
 * `[[sycl::reqd_sub_group_size]]` is ignored by clang. Kernels got sub-groups of 32 work-items on the reference GPU, no failures because of this were found.
 * A kernel can't be submitted with an empty range: libsycl fails on an assert. DPC++ ignores such kernels.
 * Unsigned overflow checks such as `a + b < a` in kernels, checks of `i > 0` next to `i - 1`, and some simple counting loops fail with `undefined reference to __spirv_IAddCarry`: LLVM turns them into `OpIAddCarry`, which is not supported by the GPU driver (checked with IGC 2.11.54). See workarounds in `Reduce.h`, `Philox4x32.h`, `UniqueKernels.cpp`, `UnfoldBackwardKernels.cpp` and `AveragePool3dKernels.cpp` of torch-xpu-ops.
@@ -335,17 +336,21 @@ Free function kernels are not supported by LLVM. Prefer releases and kernels whi
 * `index_reduce` is disabled: it gives wrong results for more than 16 indices since the kernels sum values in local memory for all types of reduction. This is an issue of torch-xpu-ops, its `main` had the same code on 2026-12-28.
 * `embedding_renorm_`, which implements `max_norm` of embeddings, may scale a row twice if its index is repeated in different rows of 2D indices, for example `[[1, 3], [1, 7]]`: indices are sorted only along the last dimension. This is an issue of torch-xpu-ops, its `main` had the same code on 2026-12-29.
 * `min` and `max` miss memory fences between work-groups, which were added later in [torch-xpu-ops#6187](https://github.com/intel/torch-xpu-ops/pull/6187).
-* Ahead-of-time compilation does not work yet: a small test builds, but fails at runtime with `Incompatible device image`, with or without `-r`. The reason was not investigated.
+* Ahead-of-time compilation does not work. clang accepts only names such as `xe-pvc` and passes them to `ocloc` as is, but `ocloc` of the tested driver (25.18) knows only `pvc`. With a wrapper which translates the name the build works, but the program fails with `Incompatible device image`: libsycl loads only SPIR-V images (`checkDeviceImageValidity` in `program_manager.cpp`). Newer versions of `ocloc` were not checked.
 * Builds with `icpx` and `dpclang` from these branches were not verified.
 
 # 9. Next steps
 
-1. Complex math functions: implement them in the overlay header, or build `libc` of LLVM for SPIR-V if it has them.
+1. Matrix multiplication and convolution: check if oneDNN can be built with upstream clang.
 2. `softmax` and `log_softmax`, then normalization: extend `local_accessor` and add group functions to the overlay header.
-3. Matrix multiplication and convolution: check if oneDNN can be built with upstream clang.
+3. Complex math functions: implement them in the overlay header, or build `libc` of LLVM for SPIR-V if it has them.
 4. Fix `index_reduce` and `embedding_renorm_` in torch-xpu-ops.
 
+The full list is in [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md#9-next-steps).
+
 # 10. Maintenance
+
+Keep this document and [XPU_CLANG/SUMMARY.md](XPU_CLANG/SUMMARY.md) in sync with the code and with each other. Any new work on top has to update both of them: numbers of operators and tests, limitations, issues, LLVM version and next steps.
 
 To enable an operator:
 

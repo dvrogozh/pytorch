@@ -137,7 +137,7 @@ These work as they are, without the overlay header:
 
 | # | Component | Issue | Reason | Status |
 |---|---|---|---|---|
-| 1 | LLVM and GPU driver | Kernels fail to link: `undefined reference to __spirv_IAddCarry` | LLVM turns checks such as `a + b < a` into `OpIAddCarry`, which the GPU driver does not support | Workarounds in 5 files, LLVM issue is not filed |
+| 1 | LLVM and GPU driver | Kernels fail to link: `undefined reference to __spirv_IAddCarry` | LLVM turns checks such as `a + b < a`, `i > 0` next to `i - 1`, and some simple loops into `OpIAddCarry`, which the GPU driver does not support. Unsigned overflow builtins fail for the same reason. By the code, newer drivers support it (IGC 2.39 and 2.43), not tried | Workarounds in 5 files, LLVM issue is not filed. Possible fix in LLVM, not tested: do not form the instruction for SPIR-V (`shouldFormOverflowOp`), does not help the builtins |
 | 2 | LLVM | Float functions such as `expf` are not found on device | clang keeps calls of libm because they set `errno`, and there is no libm for the device | Fixed with `-fno-math-errno` and 7 functions in the overlay header |
 | 3 | LLVM | Complex `exp`, `pow`, `sqrt` and others are not found on device | The same, but there are no builtins for complex types | **Open**, 465 tests fail |
 | 4 | LLVM | Float32 division is not correctly rounded | clang has no option for precise division as DPC++ does | Open, small differences from CPU |
